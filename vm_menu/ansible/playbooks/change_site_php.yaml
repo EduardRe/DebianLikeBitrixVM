@@ -1,0 +1,10 @@
+---
+- name: Change PHP for one site
+  hosts: localhost
+  connection: local
+  become: true
+  gather_facts: true
+  gather_subset: [distribution]
+  roles:
+    - role: site_php
+      site_php_apply_now: true

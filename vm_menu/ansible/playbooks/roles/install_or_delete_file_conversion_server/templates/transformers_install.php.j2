@@ -1,16 +1,17 @@
-<?
+<?php
 
 if(!isset($argv[0]) || empty($argv[0]))
 {
-	die(json_encode(['error' => 'for console only']));
+	echo json_encode(['error' => 'for console only']);
+	exit(1);
 }
 
 $address = "{{ domain }}";
-$docroot = "{{ full_path_site }}";
+$docroot = {{ transformer_script_docroot | to_json(ensure_ascii=false) }};
 $redis_address = "{{ domain }}";
 $redis_user = "{{ bx_transformer_rabbitmq_user }}";
 $redis_password = "{{ bx_transformer_rabbitmq_password }}";
-$libre_path = "{{ bx_transformer_libreoffice_path }}";
+$libre_path = {{ transformer_libreoffice_command | to_json }};
 $domains = '[{% for domain in bx_transformer_domains %}"{{ domain }}"{% if not loop.last %},{% endif %}{% endfor %}]';
 
 
@@ -21,13 +22,15 @@ define('DisableEventsCheck', true);
 define('NO_AGENT_CHECK', true);
 
 $_SERVER['DOCUMENT_ROOT'] = $docroot;
+$core_prolog = $_SERVER['DOCUMENT_ROOT'] . {{ bx_core_prolog_path_after_document_root | to_json }};
 
-if(!file_exists($_SERVER['DOCUMENT_ROOT'].'/bitrix/modules/main/include/prolog_before.php'))
+if(!file_exists($core_prolog))
 {
-	die(json_encode(['error' => 'Bitrix core not found']));
+	echo json_encode(['error' => 'Bitrix core not found']);
+	exit(1);
 }
 /** @noinspection PhpIncludeInspection */
-require_once($_SERVER['DOCUMENT_ROOT'].'/bitrix/modules/main/include/prolog_before.php');
+require_once($core_prolog);
 
 $result = [];
 
@@ -46,7 +49,8 @@ if(!\Bitrix\Main\ModuleManager::isModuleInstalled('transformer'))
 	else
 	{
 		$result['error'] = 'Could not install module transformer';
-		return \Bitrix\Main\Web\Json::encode($result);
+		echo \Bitrix\Main\Web\Json::encode($result);
+		exit(1);
 	}
 }
 else
@@ -73,7 +77,8 @@ if(!\Bitrix\Main\ModuleManager::isModuleInstalled('transformercontroller'))
 	else
 	{
 		$result['error'] = 'Could not install module transformercontroller';
-		return \Bitrix\Main\Web\Json::encode($result);
+		echo \Bitrix\Main\Web\Json::encode($result);
+		exit(1);
 	}
 }
 else
@@ -83,7 +88,7 @@ else
 \Bitrix\Main\Config\Option::set('transformercontroller', 'login', $redis_user);
 \Bitrix\Main\Config\Option::set('transformercontroller', 'password', $redis_password);
 \Bitrix\Main\Config\Option::set('transformercontroller', 'host', $address);
-\Bitrix\Main\Config\Option::set('transformercontroller', 'port', 5672);
+\Bitrix\Main\Config\Option::set('transformercontroller', 'port', {{ transformer_rabbitmq_port | int }});
 \Bitrix\Main\Config\Option::set('transformercontroller', 'vhost', '/');
 \Bitrix\Main\Config\Option::set('transformercontroller', 'libreoffice_path', $libre_path);
 \Bitrix\Main\Config\Option::set('transformercontroller', 'allowed_domains', $domains);

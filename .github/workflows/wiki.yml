@@ -1,0 +1,38 @@
+name: Публикация Wiki
+
+on:
+  push:
+    branches:
+      - '13.x'
+    paths:
+      - WIKI.md
+      - .github/workflows/wiki.yml
+      - .github/scripts/publish_wiki.sh
+      - tests/wiki_publish.sh
+
+permissions:
+  contents: write
+
+concurrency:
+  group: wiki-${{ github.ref }}
+
+jobs:
+  publish:
+    name: Обновить главную страницу Wiki
+    if: github.event.deleted == false
+    runs-on: ubuntu-latest
+    steps:
+      - name: Получить актуальные файлы ветки
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.ref }}
+          persist-credentials: false
+
+      - name: Проверить синхронизацию
+        run: bash tests/wiki_publish.sh
+
+      - name: Опубликовать WIKI.md
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: bash .github/scripts/publish_wiki.sh WIKI.md "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.wiki.git"

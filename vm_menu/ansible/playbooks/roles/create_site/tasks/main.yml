@@ -40,11 +40,12 @@
         mode: "{{ permissions_sites_files }}"
 
     - name: Extract database name from .settings.php
-      shell: |
-        php -r '
-        $settings = include "{{ path_site_from_links }}/bitrix/.settings.php";
-        echo $settings["connections"]["value"]["default"]["database"];
-        '
+      ansible.builtin.command:
+        argv:
+          - "/usr/bin/php{{ site_php_version }}"
+          - "-r"
+          - '$settings = include $argv[1]; echo $settings["connections"]["value"]["default"]["database"];'
+          - "{{ path_site_from_links }}/bitrix/.settings.php"
       register: db_name_result
       changed_when: false
 
@@ -58,11 +59,6 @@
 - name: "Mode: full"
   block:
 
-    - name: Creating array of urls
-      set_fact:
-        urls: "{{ download_bitrix_install_files_new_site.split(',') }}"
-      no_log: true
-
     - name: Downloading Bitrix scripts
       get_url:
         url: "{{ item }}"
@@ -72,11 +68,11 @@
         mode: "{{ permissions_sites_files }}"
         timeout: "{{ timeout_download_bitrix_install_files_new_site }}"
       ignore_errors: yes
-      with_items: "{{ urls }}"
+      loop: "{{ bitrix_downloads }}"
 
     - name: Creating of downloaded file names array
       set_fact:
-        file_names_download: "{{ urls | map('basename') | list }}"
+        file_names_download: "{{ bitrix_downloads | map('basename') | list }}"
       no_log: true
 
     - name: Generating index.html using links of downloaded files
@@ -95,11 +91,24 @@
 
     - name: Creating database
       mysql_db:
+        encoding: "{{ db_character_set_server }}"
+        collation: "{{ db_collation_server }}"
+        login_unix_socket: "{{ db_socket }}"
         name: "{{ db_name }}"
         state: present
 
+    - name: Set the site database collation
+      community.mysql.mysql_query:
+        login_unix_socket: "{{ db_socket }}"
+        config_file: ''
+        query: >
+          ALTER DATABASE `{{ db_name }}`
+          CHARACTER SET {{ db_character_set_server }}
+          COLLATE {{ db_collation_server }}
+
     - name: Creating database user
       mysql_user:
+        login_unix_socket: "{{ db_socket }}"
         name: "{{ db_user }}"
         password: "{{ db_password }}"
         priv: "{{ db_name }}.*:ALL"
@@ -131,7 +140,8 @@
 
     - name: Generate crypto key
       set_fact:
-        crypto_key: "{{ lookup('password', '/dev/null chars=ascii_lowercase,digits length=32') }}"
+        crypto_key: "{{ lookup('password', '/dev/null', chars=['hexdigits'], length=site_crypto_key_length | int) | lower }}"
+      no_log: true
 
     - name: Read push-server config file
       slurp:
@@ -161,11 +171,11 @@
 
     - include_tasks: "tasks/add_cron_agents.yaml"
       vars:
-        - path_file_run_cron: "{{ path_sites }}/{{ domain }}{{ bx_cron_agents_path_file_after_document_root }}"
-        - user_site: "{{ user_server_sites }}"
-        - group_user_site: "{{ group_user_server_sites }}"
-        - logs_path_dir: "{{ bx_cron_logs_path_dir }}"
-        - logs_path_file: "{{ bx_cron_logs_path_file }}"
+        path_file_run_cron: "{{ path_sites }}/{{ domain }}{{ bx_cron_agents_path_file_after_document_root }}"
+        user_site: "{{ user_server_sites }}"
+        group_user_site: "{{ group_user_server_sites }}"
+        logs_path_dir: "{{ bx_cron_logs_path_dir }}"
+        logs_path_file: "{{ bx_cron_logs_path_file }}"
 
   when: mode == 'full'
 
@@ -182,18 +192,19 @@
 - name: Creating directory from bitrix site settings
   file:
     state: directory
-    path: "/etc/{{ service_nginx_name }}/custom_conf.d/site_settings/{{ domain }}"
+    path: "{{ path_nginx }}/custom_conf.d/site_settings/{{ domain }}"
     recurse: yes
 
 - name: Adding Nginx configuration file site
   template:
-    dest: "/etc/{{ service_nginx_name }}/custom_conf.d/site_settings/{{ domain }}/bx_temp.conf"
+    dest: "{{ path_nginx }}/custom_conf.d/site_settings/{{ domain }}/bx_temp.conf"
     src: "nginx_conf/bx_temp.j2"
 
-- name: Copying ssl_default.conf to ssl_{{ domain }}.conf
-  copy:
-    src: "nginx_files/ssl_conf/ssl_default.conf"
-    dest: "/etc/{{ service_nginx_name }}/ssl_conf/ssl_{{ domain }}.conf"
+- name: Configure the fallback certificate for {{ domain }}
+  template:
+    src: nginx_conf/ssl_default.conf.j2
+    dest: "{{ path_nginx }}/ssl_conf/ssl_{{ domain }}.conf"
+    mode: "{{ system_file_mode }}"
 
 - name: Adding Nginx configuration file
   template:

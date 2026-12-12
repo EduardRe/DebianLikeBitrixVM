@@ -19,28 +19,29 @@ update_menu() {
   [[ -r "$os_release" ]] || fail "Cannot read $os_release."
   source "$os_release"
   case "$ID:$VERSION_ID" in
-    debian:12|debian:13) branch="$VERSION_ID.x" ;;
+    debian:12) branch=12.x ;;
+    debian:13|ubuntu:26.04) branch=13.x ;;
     *) fail "Unsupported system: $ID $VERSION_ID." ;;
   esac
   [[ -z "$expected_branch" || "$expected_branch" == "$branch" ]] ||
-    fail "Requested branch $expected_branch does not match Debian $VERSION_ID."
+    fail "Requested branch $expected_branch does not match $ID $VERSION_ID."
 
-  exec 9>"$root/.dlbv-menu-update.lock"
+  exec 9>"$root/.debian-like-bitrixvm-menu-update.lock"
   flock -n 9 || fail "Another menu update is already running."
   [[ -d "$menu" && ! -L "$menu" && -r "$menu/bash_scripts/config.sh" ]] ||
     fail "Cannot find the installed menu at $menu."
   installed=$(read_menu_version "$menu/bash_scripts/config.sh")
-  local version_pattern="^${VERSION_ID}\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$"
-  if [[ "$installed" != 1.2.0 && "$installed" != 1.2.1 && ! "$installed" =~ $version_pattern ]]; then
-    fail "Installed version does not belong to $branch. A change of Debian release requires a separate migration."
-  fi
+  local version_pattern="^${branch%.x}\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$"
+  [[ "$installed" =~ $version_pattern ||
+     ( "$ID" == debian && ( "$installed" == 1.2.0 || "$installed" == 1.2.1 ) ) ]] ||
+    fail "Installed version does not belong to $branch. A change of OS release requires a separate migration."
   if [[ -L "$link" ]]; then
     [[ "$(readlink -f -- "$link")" == "$menu/menu.sh" ]] || fail "Unexpected menu link: $link."
   elif [[ -e "$link" ]]; then
     fail "Cannot create the menu link: $link already exists."
   fi
 
-  work=$(mktemp -d -- "$root/.dlbv-menu-update.XXXXXXXX")
+  work=$(mktemp -d -- "$root/.debian-like-bitrixvm-menu-update.XXXXXXXX")
   # Keep the cleanup trap inside the staging and replacement step.
   (
     cleanup() {
@@ -75,6 +76,10 @@ update_menu() {
       bash -n "$file" || fail "Invalid Bash script in $branch: ${file#"$candidate/"}."
     done < <(find "$candidate" -type f -name '*.sh' -print0)
     chmod a+x "$candidate/menu.sh" "$candidate/helpers/perl/translate.pl"
+    for file in "$candidate"/bash_scripts/actions/*.sh; do
+      [[ -f "$file" ]] || continue
+      chmod a+x "$file"
+    done
     [[ -L "$link" ]] || ln -s -- "$menu/menu.sh" "$link"
 
     install -d -m 0700 -- "$root/backup_vm_menu"

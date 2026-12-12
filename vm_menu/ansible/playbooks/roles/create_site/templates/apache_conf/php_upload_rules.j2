@@ -1,0 +1,13 @@
+{% for upload_path in ['upload', 'bitrix/images', 'bitrix/tmp'] %}
+    <Directory "{{ php_site_root }}/{{ upload_path }}">
+        AllowOverride None
+        <FilesMatch "(?i)[.](php[0-9]*|phtml|phar|phps|pl|asp|aspx|cgi|dll|exe|shtm|shtml|fcg|fcgi|fpl|asmx|pht)$">
+            Require all denied
+        </FilesMatch>
+    </Directory>
+{% endfor %}
+
+    <Directory "{{ php_site_root }}/upload/support/not_image">
+        AllowOverride None
+        Require all denied
+    </Directory>

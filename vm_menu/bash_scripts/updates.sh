@@ -2,16 +2,18 @@
 
 menu_update_branch() {
   local installed=$1 os_release=${2:-/etc/os-release}
-  local ID= VERSION_ID=
+  local ID= VERSION_ID= branch pattern
   [[ -r "$os_release" ]] || return 1
   source "$os_release"
   case "$ID:$VERSION_ID" in
-    debian:12|debian:13) ;;
+    debian:12) branch=12.x ;;
+    debian:13|ubuntu:26.04) branch=13.x ;;
     *) return 1 ;;
   esac
-  local pattern="^${VERSION_ID}\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$"
-  [[ "$installed" == 1.2.0 || "$installed" == 1.2.1 || "$installed" =~ $pattern ]] || return 1
-  printf '%s.x\n' "$VERSION_ID"
+  pattern="^${branch%.x}\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$"
+  [[ "$installed" =~ $pattern ||
+     ( "$ID" == debian && ( "$installed" == 1.2.0 || "$installed" == 1.2.1 ) ) ]] || return 1
+  printf '%s\n' "$branch"
 }
 
 menu_version_is_newer() {

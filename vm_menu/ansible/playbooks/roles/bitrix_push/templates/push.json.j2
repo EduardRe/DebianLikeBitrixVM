@@ -1,0 +1,27 @@
+{
+  "servers": [
+    {
+      "name": "Bitrix Push {{ item }}",
+      "hostname": {{ local_service_host | to_json }},
+      "port": {{ (push_publish_port if item == 'pub' else push_subscribe_port) | int }},
+      "routes": {{ ({'pub': push_publish_route, 'rest': push_rest_route} if item == 'pub' else {'sub': push_websocket_route}) | to_json }}
+    }
+  ],
+  "clusterMode": true,
+  "publishMode": {{ 'true' if item == 'pub' else 'false' }},
+  "cloudMode": false,
+  "storage": {
+    "type": "redis",
+    "host": {{ local_service_host | to_json }},
+    "port": {{ redis_port | int }}
+  },
+  "security": {
+    "key": {{ push_key | to_json }},
+    "algo": {{ push_signature_algorithm | to_json }}
+  },
+  "dataDir": "/var/lib/{{ push_state_directory }}",
+  "debug": {
+    "folderName": "/var/log/{{ push_logs_directory }}",
+    "trustProxy": true
+  }
+}

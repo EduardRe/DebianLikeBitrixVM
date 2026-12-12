@@ -2,57 +2,163 @@
 - name: Delete the site {{ site }}
   hosts: localhost
   connection: local
-  become: yes
-  gather_facts: no
+  become: true
+  gather_facts: false
+
+  vars:
+    nginx_site_config: "{{ path_nginx_sites_conf }}/{{ site }}.conf"
+    apache_site_config: "{{ path_apache_sites_conf }}/{{ site }}.conf"
+    php_site_config: "{{ path_apache_site_php }}/{{ site }}.conf"
+    enabled_site_links:
+      - {path: "{{ path_nginx_sites_enabled }}/{{ site }}.conf", target: "{{ nginx_site_config }}"}
+      - {path: "{{ path_apache_sites_enabled }}/{{ site }}.conf", target: "{{ apache_site_config }}"}
+      - path: "{{ path_apache_sites_enabled }}/000-{{ site }}.conf"
+        target: "{{ apache_site_config }}"
+        default_only: true
+    present_site_links: "{{ site_link_status.results | selectattr('stat.exists', 'defined') | selectattr('stat.exists') | list }}"
+    web_services:
+      - "{{ service_nginx_name }}"
+      - "{{ service_apache_name }}"
+    web_config_checks:
+      - "{{ nginx_config_test_command }}"
+      - "{{ apache_config_test_command }}"
+
   tasks:
-    - name: Deliting site dir {{ full_path_site }}
-      command: rm -rf "{{ full_path_site }}"
-      ignore_errors: yes
+    - name: Check the site selected for deletion
+      ansible.builtin.assert:
+        that:
+          - type in ['full', 'link']
+          - site | length > 0
+          - site not in ['.', '..']
+          - site == (site | basename)
+          - full_path_site == (path_sites ~ '/' ~ site) or
+            (site == default_site_domain and full_path_site == default_full_path_site)
+        fail_msg: The selected site path is invalid.
 
-    - block:
+    - name: Verify the database connection before deleting a full site
+      when: type == 'full'
+      block:
+        - name: Check that the site has its own database and account
+          ansible.builtin.assert:
+            that:
+              - db_name | length > 0
+              - db_name | lower not in ['mysql', 'information_schema', 'performance_schema', 'sys']
+              - db_user | length > 0
+              - db_user != 'root'
+            fail_msg: The site's database and database user must be identified before deletion.
 
-        - name: Installing of python3-pymysql
-          apt:
-            name: python3-pymysql
-            state: present
+        - name: Connect using the local MariaDB socket
+          community.mysql.mysql_query:
+            login_unix_socket: "{{ db_socket }}"
+            config_file: ''
+            query: SELECT 1
+          changed_when: false
 
-        - name: Deliting data base {{ db_name }}
-          mysql_db:
-            name: "{{ db_name }}"
+    - name: Find the site's enabled configuration links
+      ansible.builtin.stat:
+        path: "{{ item.path }}"
+        follow: false
+      loop: "{{ enabled_site_links }}"
+      when: not (item.default_only | default(false)) or full_path_site == default_full_path_site
+      register: site_link_status
+
+    - name: Verify that each enabled link belongs to the selected site
+      ansible.builtin.assert:
+        that:
+          - item.stat.islnk | default(false)
+          - item.stat.lnk_source == item.item.target
+        fail_msg: "Unexpected site configuration at {{ item.item.path }}."
+      loop: "{{ present_site_links }}"
+      loop_control:
+        label: "{{ item.item.path }}"
+
+    - name: Disable and reload the site before deleting its files
+      block:
+        - name: Remove the site's enabled configuration links
+          ansible.builtin.file:
+            path: "{{ item.item.path }}"
             state: absent
-          ignore_errors: yes
+          loop: "{{ present_site_links }}"
+          loop_control:
+            label: "{{ item.item.path }}"
 
-        - name: Deliting database user {{ db_user }}
-          mysql_user:
+        - name: Validate the web server configurations
+          ansible.builtin.command:
+            argv: "{{ item }}"
+          changed_when: false
+          loop: "{{ web_config_checks }}"
+
+        - name: Reload the web servers without the site
+          ansible.builtin.systemd_service:
+            name: "{{ item }}"
+            state: reloaded
+          loop: "{{ web_services }}"
+          register: site_delete_reload
+
+      rescue:
+        - name: Restore the site's previous enabled links
+          ansible.builtin.file:
+            src: "{{ item.stat.lnk_target }}"
+            dest: "{{ item.item.path }}"
+            state: link
+            force: true
+          loop: "{{ present_site_links }}"
+          loop_control:
+            label: "{{ item.item.path }}"
+
+        - name: Validate the restored configurations before reloading
+          ansible.builtin.command:
+            argv: "{{ item }}"
+          changed_when: false
+          loop: "{{ web_config_checks }}"
+          when: site_delete_reload is defined
+
+        - name: Reload the restored configurations
+          ansible.builtin.systemd_service:
+            name: "{{ item }}"
+            state: reloaded
+          loop: "{{ web_services }}"
+          when: site_delete_reload is defined
+
+        - name: Report that deletion stopped before removing data
+          ansible.builtin.fail:
+            msg: "Deletion stopped at '{{ ansible_failed_task.name }}'. The site's links were restored. Site data was not removed."
+
+    - name: Remove the database and scheduled task of a full site
+      when: type == 'full'
+      block:
+        - name: Delete the site's database
+          community.mysql.mysql_db:
+            name: "{{ [db_name] }}"
+            login_unix_socket: "{{ db_socket }}"
+            config_file: ''
+            state: absent
+
+        - name: Delete the site's database user
+          community.mysql.mysql_user:
             name: "{{ db_user }}"
+            host: localhost
+            login_unix_socket: "{{ db_socket }}"
+            config_file: ''
             state: absent
-          ignore_errors: yes
 
-        - name: Deliting cron task
-          cron:
+        - name: Remove the site's Bitrix agents from cron
+          ansible.builtin.cron:
             name: Adding cron bitrix agents site {{ site }}
             user: "{{ user_server_sites }}"
             state: absent
-          ignore_errors: yes
 
-      when: type == "full"
+    - name: Archive the site's web server and PHP configurations
+      ansible.builtin.command:
+        argv: [mv, -T, --, "{{ item }}", "{{ item }}_DELETE_SITE"]
+        removes: "{{ item }}"
+      loop:
+        - "{{ nginx_site_config }}"
+        - "{{ apache_site_config }}"
+        - "{{ php_site_config }}"
 
-    - name: Rename Nginx config {{ site }}.conf
-      command: mv "{{ path_nginx_sites_conf }}/{{ site }}.conf" "{{ path_nginx_sites_conf }}/{{ site }}.conf_DELETE_SITE"
-      ignore_errors: yes
-
-    - name: Rename Apache config {{ site }}.conf
-      command: mv "{{ path_apache_sites_conf }}/{{ site }}.conf" "{{ path_apache_sites_conf }}/{{ site }}.conf_DELETE_SITE"
-      ignore_errors: yes
-
-    - name: Restarting Nginx
-      systemd:
-        name: "{{ service_nginx_name }}"
-        state: restarted
-      ignore_errors: yes
-
-    - name: Restarting Apache
-      systemd:
-        name: "{{ service_apache_name }}"
-        state: restarted
-      ignore_errors: yes
+    - name: Remove the site's directory
+      ansible.builtin.file:
+        path: "{{ full_path_site }}"
+        follow: false
+        state: absent

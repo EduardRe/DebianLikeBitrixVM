@@ -1,0 +1,183 @@
+---
+- name: Enable Apache modules for PHP-FPM behind Nginx
+  ansible.builtin.command:
+    argv: [a2enmod, remoteip, expires, headers, proxy_fcgi, rewrite]
+  register: apache_modules
+  changed_when: "'Enabling module' in apache_modules.stdout"
+
+- name: Disable mod_php left from Debian 12
+  ansible.builtin.command:
+    argv: [a2dismod, -f, "{{ item }}"]
+  loop: "{{ ['php' ~ site_php_version, 'php' ~ debian_php_version, 'php'] | unique }}"
+  register: apache_disable_php
+  changed_when: apache_disable_php.rc == 0 and 'Module' in apache_disable_php.stdout
+  failed_when: false
+
+- name: Disable the Apache prefork MPM
+  ansible.builtin.command:
+    argv: [a2dismod, -f, mpm_prefork]
+  register: apache_disable_prefork
+  changed_when: apache_disable_prefork.rc == 0 and 'Module' in apache_disable_prefork.stdout
+  failed_when: false
+
+- name: Enable the Apache event MPM
+  ansible.builtin.command:
+    argv: [a2enmod, mpm_event]
+  register: apache_enable_event
+  changed_when: "'Enabling module' in apache_enable_event.stdout"
+
+- name: Keep Apache on the loopback interface behind Nginx
+  ansible.builtin.copy:
+    dest: "{{ path_apache }}/ports.conf"
+    mode: "{{ system_file_mode }}"
+    content: |
+      Listen {{ local_service_host }}:{{ apache_backend_port }}
+
+- name: Pass the client IP from Nginx to Apache
+  ansible.builtin.copy:
+    dest: "{{ path_apache }}/conf-enabled/reverse-proxy.conf"
+    mode: "{{ system_file_mode }}"
+    content: |
+      ServerName localhost
+      RemoteIPHeader X-Forwarded-For
+      RemoteIPInternalProxy {{ local_service_host }}
+
+- name: Remove the distribution default site links and the old Push site
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "{{ path_apache_sites_enabled }}/000-default.conf"
+    - "{{ path_apache_sites_enabled }}/default-ssl.conf"
+    - "{{ path_nginx_sites_enabled }}/default"
+    - "{{ path_nginx_sites_enabled }}/rtc.conf"
+
+- name: Stop including the Debian 12 Push site from sites-available
+  ansible.builtin.command:
+    argv:
+      - mv
+      - "{{ path_nginx_sites_conf }}/rtc.conf"
+      - "{{ path_nginx_sites_conf }}/rtc.conf.disabled-during-debian13-upgrade"
+    creates: "{{ path_nginx_sites_conf }}/rtc.conf.disabled-during-debian13-upgrade"
+    removes: "{{ path_nginx_sites_conf }}/rtc.conf"
+
+- name: Create Nginx configuration directories
+  ansible.builtin.file:
+    path: "{{ path_nginx }}/{{ item }}"
+    state: directory
+    owner: "{{ system_file_user }}"
+    group: "{{ system_file_group }}"
+    mode: "{{ system_directory_mode }}"
+  loop:
+    - "{{ nginx_include_dir }}"
+    - "{{ nginx_tls_certificate | dirname }}"
+    - "{{ nginx_tls_key | dirname }}"
+    - ssl_conf
+    - custom_conf.d/section_http
+    - custom_conf.d/section_listen_http
+    - custom_conf.d/section_listen_https
+    - custom_conf.d/section_listen_http_and_https
+    - "custom_conf.d/site_settings/{{ domain }}"
+
+- name: Install shared Nginx configuration
+  ansible.builtin.template:
+    src: "{{ item.source }}"
+    dest: "{{ item.target }}"
+    mode: "{{ system_file_mode }}"
+  loop:
+    - {source: nginx/site.inc.j2, target: "{{ path_nginx }}/{{ nginx_include_dir }}/site.inc"}
+    - {source: nginx/bitrix-cache.conf.j2, target: "{{ path_nginx }}/custom_conf.d/section_http/bitrix-cache.conf"}
+    - source: roles/create_site/files/nginx_files/custom_conf.d/section_listen_http_and_https/webp.conf
+      target: "{{ path_nginx }}/{{ nginx_include_dir }}/webp.inc"
+    - {source: nginx/push-sub.inc.j2, target: "{{ path_nginx }}/{{ nginx_include_dir }}/push-sub.inc"}
+    - {source: nginx/push.conf.j2, target: "{{ path_nginx_sites_conf }}/{{ push_service_name }}.conf"}
+
+- name: Install the fallback TLS snippet only when it is missing
+  ansible.builtin.template:
+    src: roles/create_site/templates/nginx_conf/ssl_default.conf.j2
+    dest: "{{ path_nginx }}/ssl_conf/ssl_{{ domain }}.conf"
+    mode: "{{ system_file_mode }}"
+    force: false
+
+- name: Enable Brotli
+  ansible.builtin.copy:
+    src: roles/create_site/files/nginx_files/custom_conf.d/section_http/brotli.conf
+    dest: "{{ path_nginx }}/custom_conf.d/section_http/brotli.conf"
+    mode: "{{ system_file_mode }}"
+
+- name: Remove the Debian 12 Ansible-managed duplicate Nginx include
+  ansible.builtin.replace:
+    path: "{{ path_nginx }}/nginx.conf"
+    regexp: '(?ms)^# BEGIN ANSIBLE MANAGED BLOCK\ninclude custom_conf\.d/section_http/\*\.conf;\n# END ANSIBLE MANAGED BLOCK\n'
+    replace: ''
+
+- name: Include per-context Nginx settings
+  ansible.builtin.lineinfile:
+    path: "{{ path_nginx }}/nginx.conf"
+    regexp: '^[ \t]*include custom_conf\.d/section_http/\*\.conf;'
+    line: '    include custom_conf.d/section_http/*.conf;'
+    insertafter: '^http\s*\{'
+
+- name: Configure protected temporary file downloads for the first site
+  ansible.builtin.template:
+    src: roles/create_site/templates/nginx_conf/bx_temp.j2
+    dest: "{{ path_nginx }}/custom_conf.d/site_settings/{{ domain }}/bx_temp.conf"
+    mode: "{{ system_file_mode }}"
+    force: false
+
+- name: Check for the fallback TLS key and certificate
+  ansible.builtin.stat:
+    path: "{{ path_nginx }}/{{ item }}"
+  loop:
+    - "{{ nginx_tls_key }}"
+    - "{{ nginx_tls_certificate }}"
+  register: tls_files
+
+- name: Generate the fallback TLS certificate on this server
+  ansible.builtin.command:
+    argv:
+      - openssl
+      - req
+      - -x509
+      - -newkey
+      - "rsa:{{ nginx_tls_rsa_bits }}"
+      - -noenc
+      - -days
+      - "{{ nginx_tls_certificate_days }}"
+      - -subj
+      - /CN=DebianLikeBitrixVM
+      - -keyout
+      - "{{ path_nginx }}/{{ nginx_tls_key }}"
+      - -out
+      - "{{ path_nginx }}/{{ nginx_tls_certificate }}"
+  when: tls_files.results | selectattr('stat.exists', 'equalto', false) | list | length > 0
+
+- name: Render the first site's Apache virtual host
+  ansible.builtin.template:
+    src: roles/create_site/templates/apache_conf/default.j2
+    dest: "{{ path_apache_sites_conf }}/{{ domain }}.conf"
+    mode: "{{ system_file_mode }}"
+    backup: true
+
+- name: Migrate Nginx virtual hosts with their existing TLS settings
+  ansible.builtin.template:
+    src: nginx/migrate-site.j2
+    dest: "{{ path_nginx_sites_conf }}/{{ domain }}.conf"
+    mode: "{{ system_file_mode }}"
+    backup: true
+  vars:
+    domain: "{{ migration_domain }}"
+  loop: "{{ [default_site_domain] + extra_site_domains }}"
+  loop_control:
+    loop_var: migration_domain
+
+- name: Enable the first site and Push endpoints
+  ansible.builtin.file:
+    src: "{{ item.available }}/{{ item.name }}"
+    dest: "{{ item.enabled }}/{{ item.link | default(item.name) }}"
+    state: link
+    force: true
+  loop:
+    - {available: "{{ path_apache_sites_conf }}", enabled: "{{ path_apache_sites_enabled }}", name: "{{ domain }}.conf", link: "000-{{ domain }}.conf"}
+    - {available: "{{ path_nginx_sites_conf }}", enabled: "{{ path_nginx_sites_enabled }}", name: "{{ domain }}.conf"}
+    - {available: "{{ path_nginx_sites_conf }}", enabled: "{{ path_nginx_sites_enabled }}", name: "{{ push_service_name }}.conf"}

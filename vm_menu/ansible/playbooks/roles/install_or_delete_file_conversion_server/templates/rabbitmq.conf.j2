@@ -1,7 +1,7 @@
 # {{ ansible_managed }}
 # https://www.rabbitmq.com/configure.html
 # https://github.com/rabbitmq/rabbitmq-server/blob/v3.7.x/docs/rabbitmq.conf.example
-listeners.tcp.default               = 5672
+listeners.tcp.default               = {{ transformer_rabbitmq_port }}
 disk_free_limit.absolute            = 1GB
 
 # Customising TCP Listener (Socket) Configuration.

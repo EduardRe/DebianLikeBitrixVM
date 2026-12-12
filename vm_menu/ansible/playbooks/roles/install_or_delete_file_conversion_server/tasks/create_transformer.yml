@@ -1,24 +1,67 @@
 ---
-# Generate passwords
+- name: Inspect installed packages before provisioning the converter
+  ansible.builtin.package_facts:
+    manager: apt
+
+- name: Check for existing RabbitMQ data
+  ansible.builtin.stat:
+    path: "{{ transformer_rabbitmq_data_directory }}"
+  register: transformer_existing_rabbitmq_data
+
+- name: Check the selected site's Bitrix core
+  ansible.builtin.stat:
+    path: "{{ full_path_site | regex_replace('/+$', '') }}{{ bx_core_prolog_path_after_document_root }}"
+    follow: true
+  register: transformer_bitrix_core
+
+- name: Require a compatible site and an unused RabbitMQ installation
+  ansible.builtin.assert:
+    that:
+      - transformer_bitrix_core.stat.isreg | default(false)
+      - not transformer_installation_record.stat.exists
+      - not transformer_worker_unit.stat.exists
+      - transformer_rabbitmq_package not in ansible_facts.packages
+      - ansible_facts.services.get(service_transformer_rabbitmq_name ~ '.service', {}).get('status', 'not-found') == 'not-found'
+      - not transformer_existing_rabbitmq_data.stat.exists
+    fail_msg: 'Select a site with a Bitrix core on a server without an existing RabbitMQ or converter installation.'
+
+- name: Determine the converter PHP version
+  ansible.builtin.command:
+    argv: ["{{ transformer_php_command }}", -r, 'echo PHP_MAJOR_VERSION, ".", PHP_MINOR_VERSION;']
+  register: transformer_php_version
+  changed_when: false
+
+- name: Select converter packages and the matching PHP AMQP extension
+  ansible.builtin.set_fact:
+    transformer_requested_packages: "{{ transformer_packages + ['php' ~ transformer_php_version.stdout ~ '-amqp'] }}"
+
+- name: Create the private converter installation record directory
+  ansible.builtin.file:
+    path: "{{ transformer_state_directory }}"
+    state: directory
+    owner: "{{ system_file_user }}"
+    group: "{{ system_file_group }}"
+    mode: "{{ private_directory_mode }}"
+
+- name: Record the selected site and packages introduced by the converter
+  ansible.builtin.copy:
+    dest: "{{ transformer_state_file }}"
+    content: "{{ {'full_path_site': full_path_site, 'packages': transformer_requested_packages | difference(ansible_facts.packages.keys() | list)} | to_nice_json }}\n"
+    owner: "{{ system_file_user }}"
+    group: "{{ system_file_group }}"
+    mode: "{{ private_file_mode }}"
+
 - name: Generate passwords
   include_tasks: configure_passwords.yml
 
-# Erlang
-- name: Install Erlang
-  include_tasks: configure_erlang.yml
+- name: Install converter packages
+  ansible.builtin.apt:
+    name: "{{ transformer_requested_packages }}"
+    state: present
+    update_cache: true
 
-# RabbitMQ
-- name: Install RabbitMQ
+- name: Configure RabbitMQ
   include_tasks: configure_rabbitmq.yml
 
-# LibreOffice
-- name: Install LibreOffice
-  include_tasks: configure_libreoffice.yml
-
-# FFmpeg
-- name: Install FFmpeg
-  include_tasks: configure_ffmpeg.yml
-
-# Configure worker service
 - name: Configure worker service
   include_tasks: configure_transformer_worker.yml

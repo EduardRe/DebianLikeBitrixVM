@@ -1,0 +1,57 @@
+---
+- name: Download the Sury archive keyring
+  ansible.builtin.get_url:
+    url: "{{ php_sury_keyring_url }}"
+    dest: /var/cache/debsuryorg-archive-keyring.deb
+    mode: "{{ system_file_mode }}"
+
+- name: Install the Sury archive keyring
+  ansible.builtin.apt:
+    deb: /var/cache/debsuryorg-archive-keyring.deb
+
+- name: Enable PHP packages from Sury for the current distribution
+  ansible.builtin.copy:
+    dest: /etc/apt/sources.list.d/php-sury.list
+    mode: "{{ system_file_mode }}"
+    content: |
+      deb [signed-by={{ php_sury_keyring }}] {{ php_sury_url }} {{ ansible_facts.distribution_release }} main
+  register: site_php_sury_source
+
+# Keep openssl, nginx and apache from the distribution (Sury pin 100).
+# PHP 5.6 needs Sury's php-common. Sury PHP 8.4 also needs newer libraries
+# than Ubuntu 26.04 ships; with only pin 100 the apt 3 solver keeps the
+# distro libpcre2 and refuses php8.4. Prefer Sury for the PHP stack.
+- name: Prefer distribution packages except for the Sury PHP stack
+  ansible.builtin.copy:
+    dest: /etc/apt/preferences.d/php-sury
+    mode: "{{ system_file_mode }}"
+    content: |
+      Package: php*
+      Pin: origin {{ php_sury_url | urlsplit('hostname') }}
+      Pin-Priority: {{ php_sury_shared_priority }}
+
+      Package: libpcre2-8-0
+      Pin: origin {{ php_sury_url | urlsplit('hostname') }}
+      Pin-Priority: {{ php_sury_shared_priority }}
+
+      Package: libargon2-1
+      Pin: origin {{ php_sury_url | urlsplit('hostname') }}
+      Pin-Priority: {{ php_sury_shared_priority }}
+
+      Package: libgd3
+      Pin: origin {{ php_sury_url | urlsplit('hostname') }}
+      Pin-Priority: {{ php_sury_shared_priority }}
+
+      Package: libzip5
+      Pin: origin {{ php_sury_url | urlsplit('hostname') }}
+      Pin-Priority: {{ php_sury_shared_priority }}
+
+      Package: *
+      Pin: origin {{ php_sury_url | urlsplit('hostname') }}
+      Pin-Priority: {{ php_sury_package_priority }}
+  register: site_php_sury_preferences
+
+- name: Refresh package information after adding the PHP repository
+  ansible.builtin.apt:
+    update_cache: true
+  when: site_php_sury_source.changed or site_php_sury_preferences.changed

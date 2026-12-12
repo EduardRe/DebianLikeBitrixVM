@@ -1,6 +1,7 @@
 # {{ ansible_managed }}
-CONFIG_FILE=/etc/rabbitmq/rabbitmq.conf
-RABBITMQ_MNESIA_BASE=/var/lib/rabbitmq/mnesia
+CONFIG_FILE={{ transformer_rabbitmq_config_file | quote }}
+RABBITMQ_MNESIA_BASE={{ transformer_rabbitmq_data_directory | quote }}
+ENABLED_PLUGINS_FILE={{ transformer_rabbitmq_plugins_file | quote }}
 NODENAME=rabbit@{{ inventory_hostname }}
 RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS="+A 128"
 {% if '.' in inventory_hostname %}

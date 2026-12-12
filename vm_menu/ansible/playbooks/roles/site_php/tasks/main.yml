@@ -1,0 +1,136 @@
+---
+- name: Validate the system, site and requested PHP version
+  ansible.builtin.assert:
+    that:
+      - >-
+        (ansible_facts.distribution == 'Debian' and ansible_facts.distribution_major_version == '13'
+        and ansible_facts.distribution_release == 'trixie') or
+        (ansible_facts.distribution == 'Ubuntu' and ansible_facts.distribution_version == '26.04'
+        and ansible_facts.distribution_release == 'resolute')
+      - domain is match('^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?$')
+      - domain | length <= 249
+      - site_php_version is match('^(5[.]6|(?:[7-9]|[1-9][0-9]+)[.][0-9]+)$')
+    fail_msg: 'Choose a valid site and PHP version on Debian 13 or Ubuntu 26.04.'
+
+- name: Find the current PHP configuration for an existing site
+  ansible.builtin.stat:
+    path: "{{ path_apache_site_php }}/{{ domain }}.conf"
+  register: site_php_existing
+  when: site_php_apply_now | bool
+
+- name: Require an existing PHP configuration when changing a site
+  ansible.builtin.assert:
+    that: site_php_existing.stat.isreg | default(false)
+    fail_msg: 'This site does not have a DebianLikeBitrixVM PHP configuration.'
+  when: site_php_apply_now | bool
+
+- name: Enable the Sury repository when the requested PHP version needs it
+  ansible.builtin.include_tasks: sury.yml
+  when: ansible_facts.distribution == 'Ubuntu' or site_php_version != debian_php_version
+
+- name: Install PHP for the requested version
+  ansible.builtin.apt:
+    # OPcache is built into PHP starting with 8.5.
+    name: >-
+      {{ site_php_extensions
+         | reject('in', ['opcache'] if site_php_version is version('8.5', '>=') else [])
+         | map('regex_replace', '^', 'php' ~ site_php_version ~ '-') | list }}
+    state: present
+    cache_valid_time: 3600
+    install_recommends: false
+
+- name: Configure PHP for existing projects
+  ansible.builtin.copy:
+    dest: "/etc/php/{{ site_php_version }}/{{ item }}/conf.d/99-debian-like-bitrixvm.ini"
+    mode: "{{ system_file_mode }}"
+    content: |
+      short_open_tag = {{ php_short_open_tag }}
+      memory_limit = {{ php_memory_limit }}
+      upload_max_filesize = {{ php_upload_max_filesize }}
+      post_max_size = {{ php_post_max_size }}
+      max_execution_time = {{ php_max_execution_time }}
+      max_input_vars = {{ php_max_input_vars }}
+      opcache.revalidate_freq = {{ php_opcache_revalidate_freq }}
+  loop:
+    - cli
+    - fpm
+  register: site_php_ini
+
+- name: Start the selected PHP-FPM service
+  ansible.builtin.systemd_service:
+    name: "php{{ site_php_version }}-fpm"
+    enabled: true
+    state: "{{ 'reloaded' if site_php_ini.changed else 'started' }}"
+
+- name: Check that PHP-FPM is listening on its local socket
+  ansible.builtin.wait_for:
+    path: "{{ path_php_fpm_sockets }}/php{{ site_php_version }}-fpm.sock"
+    timeout: 10
+
+- name: Enable Apache FastCGI and rewrite modules
+  ansible.builtin.command:
+    argv: [a2enmod, proxy_fcgi, rewrite]
+  register: site_php_apache_modules
+  changed_when: "'Enabling module' in site_php_apache_modules.stdout"
+
+- name: Create the directory for site PHP configuration
+  ansible.builtin.file:
+    path: "{{ path_apache_site_php }}"
+    state: directory
+    owner: "{{ system_file_user }}"
+    group: "{{ system_file_group }}"
+    mode: "{{ system_directory_mode }}"
+
+- name: Install the CLI used by each site's scheduled tasks
+  ansible.builtin.copy:
+    src: site-php
+    dest: "{{ site_php_command }}"
+    owner: "{{ system_file_user }}"
+    group: "{{ system_file_group }}"
+    mode: "{{ system_executable_mode }}"
+
+- name: Apply the selected PHP version
+  block:
+    - name: Write the site's PHP version and Apache routing
+      ansible.builtin.template:
+        src: php.conf.j2
+        dest: "{{ path_apache_site_php }}/{{ domain }}.conf"
+        owner: "{{ system_file_user }}"
+        group: "{{ system_file_group }}"
+        mode: "{{ system_file_mode }}"
+        backup: true
+      register: site_php_config
+
+    - name: Validate Apache before switching the site
+      ansible.builtin.command:
+        argv: "{{ apache_config_test_command }}"
+      changed_when: false
+      register: site_php_apache_validation
+      when: site_php_apply_now | bool and site_php_config.changed
+
+    - name: Reload Apache with the new PHP version
+      ansible.builtin.systemd_service:
+        name: "{{ service_apache_name }}"
+        state: reloaded
+      when: site_php_apply_now | bool and site_php_config.changed
+  rescue:
+    - name: Restore the site's previous PHP version
+      ansible.builtin.copy:
+        remote_src: true
+        src: "{{ site_php_config.backup_file }}"
+        dest: "{{ path_apache_site_php }}/{{ domain }}.conf"
+        mode: preserve
+      when: site_php_config.backup_file is defined
+
+    - name: Reload Apache with the previous PHP version
+      ansible.builtin.systemd_service:
+        name: "{{ service_apache_name }}"
+        state: reloaded
+      when:
+        - site_php_config.backup_file is defined
+        - site_php_apache_validation is succeeded
+        - site_php_apache_validation is not skipped
+
+    - name: Report the unsuccessful PHP switch
+      ansible.builtin.fail:
+        msg: "Could not apply PHP {{ site_php_version }} for {{ domain }}. {{ ansible_failed_result.msg | default('') }}"

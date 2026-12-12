@@ -1,0 +1,113 @@
+---
+- name: Create the service group for Bitrix Push
+  ansible.builtin.group:
+    name: "{{ push_run_group }}"
+    system: true
+    state: present
+
+- name: Create the service account for Bitrix Push
+  ansible.builtin.user:
+    name: "{{ push_run_user }}"
+    group: "{{ push_run_group }}"
+    system: true
+    create_home: false
+    shell: /usr/sbin/nologin
+    state: present
+
+- name: Create directories for the Push package and configuration
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ system_file_user }}"
+    group: "{{ system_file_group }}"
+    mode: "{{ system_directory_mode }}"
+  loop:
+    - "{{ push_path_package }}"
+    - "{{ push_path_config }}"
+    - "{{ push_server_config | dirname }}"
+
+- name: Download the official Bitrix Push package
+  ansible.builtin.get_url:
+    url: "{{ push_package_url }}"
+    checksum: "sha256:{{ push_package_sha256 }}"
+    dest: "{{ install_state_directory }}/push-server-{{ push_version }}.tgz"
+    mode: "{{ private_file_mode }}"
+    timeout: 60
+  register: push_download
+  retries: 3
+  delay: 5
+  until: push_download is succeeded
+
+- name: Unpack the vendor runtime and its bundled Node dependencies
+  ansible.builtin.unarchive:
+    src: "{{ install_state_directory }}/push-server-{{ push_version }}.tgz"
+    dest: "{{ push_path_package }}"
+    remote_src: true
+    owner: "{{ system_file_user }}"
+    group: "{{ system_file_group }}"
+    creates: "{{ push_path_package }}/.unpacked-{{ push_version }}"
+
+- name: Record successful unpacking of the Push package
+  ansible.builtin.file:
+    path: "{{ push_path_package }}/.unpacked-{{ push_version }}"
+    state: touch
+    mode: "{{ private_file_mode }}"
+    modification_time: preserve
+    access_time: preserve
+
+# Node's listen() uses "host". Bitrix Push 0.3.0 passes "hostname", which Node ignores.
+- name: Make the pinned Push release honor its configured bind address
+  ansible.builtin.replace:
+    path: "{{ push_path_package }}/package/server.js"
+    regexp: '^([ \t]*)hostname: serverConfig\.hostname,$'
+    replace: '\1host: serverConfig.hostname,'
+  register: push_bind_fix
+
+- name: Store the Push key for new Bitrix sites created from the menu
+  ansible.builtin.copy:
+    content: |
+      SECURITY_KEY="{{ push_key }}"
+    dest: "{{ push_server_config }}"
+    owner: "{{ system_file_user }}"
+    group: "{{ system_file_group }}"
+    mode: "{{ private_file_mode }}"
+  no_log: true
+
+- name: Configure Push publishers and subscribers
+  ansible.builtin.template:
+    src: push.json.j2
+    dest: "{{ push_path_config }}/{{ item }}.json"
+    owner: "{{ system_file_user }}"
+    group: "{{ push_run_group }}"
+    mode: "{{ push_config_mode }}"
+  loop:
+    - pub
+    - sub
+  register: push_settings
+  no_log: true
+
+- name: Install the systemd unit for Bitrix Push
+  ansible.builtin.template:
+    src: push@.service.j2
+    dest: "/etc/systemd/system/{{ push_service_name }}@.service"
+    mode: "{{ system_file_mode }}"
+  register: push_unit
+
+- name: Start both Bitrix Push services
+  ansible.builtin.systemd_service:
+    name: "{{ push_service_name }}@{{ item }}.service"
+    enabled: true
+    daemon_reload: "{{ push_unit.changed }}"
+    state: "{{ 'restarted' if push_settings.changed or push_unit.changed or push_bind_fix.changed else 'started' }}"
+  loop:
+    - pub
+    - sub
+
+- name: Verify that the two Push processes accept connections
+  ansible.builtin.wait_for:
+    host: "{{ local_service_host }}"
+    port: "{{ item }}"
+    timeout: 15
+  loop:
+    - "{{ push_publish_port }}"
+    - "{{ push_subscribe_port }}"

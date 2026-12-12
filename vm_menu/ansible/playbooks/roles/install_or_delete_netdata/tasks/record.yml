@@ -1,0 +1,39 @@
+---
+- name: List the installed packages before Netdata installation
+  ansible.builtin.package_facts:
+    manager: apt
+
+- name: Check which Netdata directories already exist
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    follow: false
+  loop: "{{ [netdata_config_file | dirname] + netdata_data_directories }}"
+  register: netdata_directory_status
+
+- name: Check which files already exist
+  ansible.builtin.stat:
+    path: "{{ item.path }}"
+    follow: false
+  loop: "{{ netdata_nginx_files + [netdata_config_entry] }}"
+  register: netdata_file_status
+
+- name: Preserve existing files before configuring Netdata
+  ansible.builtin.command:
+    argv: [cp, -aT, --, "{{ item.item.path }}", "{{ netdata_install_state_dir }}/{{ item.item.key }}.original"]
+  loop: "{{ netdata_file_status.results | selectattr('stat.exists') | list }}"
+  loop_control:
+    label: "{{ item.item.path }}"
+
+- name: Save the original state before installing any packages
+  ansible.builtin.copy:
+    dest: "{{ netdata_state_file }}"
+    mode: "{{ private_file_mode }}"
+    content: "{{ netdata_before | to_nice_json }}"
+  vars:
+    netdata_before:
+      packages_before: "{{ ansible_facts.packages.keys() | select('match', netdata_package_pattern) | list }}"
+      directories_added: "{{ netdata_directory_status.results | rejectattr('stat.exists') | map(attribute='item') | list }}"
+      existing_directories: "{{ netdata_directory_status.results | selectattr('stat.exists') | map(attribute='item') | list }}"
+      nginx_files: "{{ netdata_nginx_files }}"
+      agent_config: "{{ netdata_config_entry }}"
+      existing_files: "{{ netdata_file_status.results | selectattr('stat.exists') | map(attribute='item.key') | list }}"

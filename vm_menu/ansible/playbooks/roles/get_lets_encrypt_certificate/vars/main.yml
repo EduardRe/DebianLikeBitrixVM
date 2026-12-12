@@ -3,6 +3,6 @@
 letsencrypt_live_dir: /etc/letsencrypt/live
 file_fullchain: fullchain.pem
 file_privkey: privkey.pem
-nginx_config: "default.conf"
+nginx_config: "{{ default_site_domain if default_full_path_site == path_site else domain }}.conf"
 ssl_cert_full_path: ""
 ssl_cert_key_full_path: ""

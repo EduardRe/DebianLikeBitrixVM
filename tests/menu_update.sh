@@ -13,10 +13,16 @@ fail_test() {
 
 printf 'ID=debian\nVERSION_ID=12\n' > "$fixture/debian12"
 printf 'ID=debian\nVERSION_ID=13\n' > "$fixture/debian13"
-printf 'ID=ubuntu\nVERSION_ID=12\n' > "$fixture/ubuntu"
+printf 'ID=ubuntu\nVERSION_ID=26.04\n' > "$fixture/ubuntu26"
+printf 'ID=ubuntu\nVERSION_ID=24.04\n' > "$fixture/ubuntu24"
 [[ $(menu_update_branch 1.2.0 "$fixture/debian12") == 12.x ]]
 [[ $(menu_update_branch 13.0.0 "$fixture/debian13") == 13.x ]]
-if menu_update_branch 12.0.0 "$fixture/debian13" || menu_update_branch 12.0.0 "$fixture/ubuntu"; then
+[[ $(menu_update_branch 13.0.0 "$fixture/ubuntu26") == 13.x ]]
+if menu_update_branch 12.0.0 "$fixture/debian13" ||
+  menu_update_branch 12.0.0 "$fixture/ubuntu26" ||
+  menu_update_branch 26.0.0 "$fixture/ubuntu26" ||
+  menu_update_branch 1.2.1 "$fixture/ubuntu26" ||
+  menu_update_branch 13.0.0 "$fixture/ubuntu24"; then
   fail_test 'an incompatible system has an update branch'
 fi
 printf 'PASS update branches\n'
@@ -45,17 +51,25 @@ printf 'PASS update branches\n'
     notification network_failure 'BS_VERSION_MENU="12.0.10"' 22; then
     fail_test 'unexpected update notification'
   fi
+  BS_VERSION_MENU=13.0.0
+  BS_BRANCH_UPDATE_MENU=$(menu_update_branch "$BS_VERSION_MENU" "$fixture/ubuntu26")
+  BS_REPOSITORY_URL_FILE_VERSION="https://example.invalid/$BS_BRANCH_UPDATE_MENU/config.sh"
+  [[ $(notification ubuntu-newer 'BS_VERSION_MENU="13.0.1"') == 13.0.1 ]]
+  if notification ubuntu-wrong-branch 'BS_VERSION_MENU="26.0.1"'; then
+    fail_test 'Ubuntu accepted a version outside the shared 13.x release branch'
+  fi
 )
 printf 'PASS update notifications\n'
 
-# Temporary release repository with a default branch independent of the two channels.
+# Temporary release repository with a default branch independent of the release channels.
 origin="$fixture/origin"
 git init --quiet --initial-branch=master "$origin"
-git -C "$origin" config user.name 'DLBV test'
+git -C "$origin" config user.name 'DebianLikeBitrixVM test'
 git -C "$origin" config user.email 'test@example.invalid'
 git -C "$origin" config uploadpack.allowFilter true
 cp -a "$project/vm_menu" "$origin/vm_menu"
-chmod a-x "$origin/vm_menu/menu.sh" "$origin/vm_menu/helpers/perl/translate.pl"
+chmod a-x "$origin/vm_menu/menu.sh" "$origin/vm_menu/helpers/perl/translate.pl" \
+  "$origin"/vm_menu/bash_scripts/actions/*.sh
 git -C "$origin" add vm_menu
 git -C "$origin" commit --quiet -m 'Transition fixture'
 export GIT_CONFIG_COUNT=1
@@ -130,6 +144,38 @@ printf 'PASS replacement failure restores the previous menu\n'
 
 root13="$fixture/root13"
 prepare_installation "$root13" 13.0.0
+printf 'BS_PATH_SITES="/srv/custom sites"\n' > "$root13/.env.menu"
+chmod 600 "$root13/.env.menu"
+cp "$root13/.env.menu" "$fixture/saved.env.menu"
 run_update "$root13" "$fixture/debian13" 13.x
 grep -Fx 'BS_VERSION_MENU="13.0.1"' "$root13/vm_menu/bash_scripts/config.sh" > /dev/null
+for command in "$root13"/vm_menu/bash_scripts/actions/*.sh; do
+  [[ -x "$command" ]]
+done
+cmp "$fixture/saved.env.menu" "$root13/.env.menu"
+(
+  export BS_MENU_ENV_FILE="$root13/.env.menu"
+  source "$root13/vm_menu/bash_scripts/merge_config.sh"
+  [[ $BS_VERSION_MENU == 13.0.1 ]]
+  [[ $BS_PATH_DEFAULT_SITE == "/srv/custom sites/$BS_DEFAULT_SITE_NAME" ]]
+)
 printf 'PASS Debian 13 selects its release branch\n'
+printf 'PASS update preserves and loads local menu settings\n'
+
+root_ubuntu="$fixture/root-ubuntu"
+prepare_installation "$root_ubuntu" 13.0.0
+cp "$root13/.env.menu" "$root_ubuntu/.env.menu"
+chmod 600 "$root_ubuntu/.env.menu"
+if run_update "$root_ubuntu" "$fixture/ubuntu26" 12.x > "$fixture/ubuntu-wrong-branch.log" 2>&1 ||
+  run_update "$root_ubuntu" "$fixture/ubuntu24" > "$fixture/ubuntu-wrong-system.log" 2>&1; then
+  fail_test 'the updater allowed the wrong branch or an unsupported Ubuntu version'
+fi
+run_update "$root_ubuntu" "$fixture/ubuntu26"
+cmp "$fixture/saved.env.menu" "$root_ubuntu/.env.menu"
+(
+  export BS_MENU_ENV_FILE="$root_ubuntu/.env.menu"
+  source "$root_ubuntu/vm_menu/bash_scripts/merge_config.sh"
+  [[ $BS_VERSION_MENU == 13.0.1 ]]
+  [[ $BS_PATH_DEFAULT_SITE == "/srv/custom sites/$BS_DEFAULT_SITE_NAME" ]]
+)
+printf 'PASS Ubuntu 26.04 shares the 13.x release branch with Debian 13 and preserves settings\n'

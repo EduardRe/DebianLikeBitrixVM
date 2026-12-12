@@ -3,74 +3,76 @@
 - block:
     - name: Installing Sphinx
       apt:
-        name: sphinxsearch=2.2.11-8+b1
+        name: "{{ sphinx_package_name }}"
         state: present
 
-    - name: Copying config to /etc/sphinxsearch/sphinx.conf
-      copy:
-        src: "sphinxsearch/"
-        dest: "/etc/sphinxsearch/"
+    - name: Ensure the Sphinx configuration directory exists
+      file:
+        path: "{{ sphinx_config_file | dirname }}"
+        state: directory
 
-    - name: Restarting sphinxsearch
+    - name: Write the Sphinx configuration
+      template:
+        src: sphinx.conf.j2
+        dest: "{{ sphinx_config_file }}"
+
+    - name: Restart the Sphinx package service
       systemd:
-        name: "sphinxsearch"
+        name: "{{ service_sphinx_name }}"
         state: restarted
 
     - name: Create the script file
       copy:
-        dest: /usr/local/bin/create_dir_for_sphinx.sh
+        dest: "{{ sphinx_start_script }}"
         content: |
          #!/bin/bash
-         mkdir -p /var/run/sphinxsearch
-         searchd
-        mode: '0755'
+         mkdir -p -- {{ sphinx_runtime_directory | quote }}
+         searchd --config {{ sphinx_config_file | quote }}
+        mode: "{{ system_executable_mode }}"
 
     - name: Create systemd service file
       copy:
-        dest: /etc/systemd/system/create_dir_for_sphinx.service
+        dest: "{{ sphinx_start_unit }}"
         content: |
          [Unit]
          Description=Create directory for Sphinx
          After=network.target
 
          [Service]
-         ExecStart=/usr/local/bin/create_dir_for_sphinx.sh
+         ExecStart="{{ sphinx_start_script }}"
          Type=oneshot
          RemainAfterExit=true
 
          [Install]
          WantedBy=multi-user.target
-        mode: '0644'
+        mode: "{{ system_file_mode }}"
 
     - name: Reload systemd to apply changes
       command: systemctl daemon-reload
 
     - name: Enabling the service to run at startup
       systemd:
-        name: create_dir_for_sphinx.service
+        name: "{{ service_sphinx_start_name }}"
         enabled: yes
         state: started
-
-    - name: Runing searchd command
-      shell: searchd
 
   when: sphinx_action == 'INSTALL'
 
 - block:
     - name: Deleting Sphinx
       apt:
-        name: sphinxsearch
+        name: "{{ sphinx_package_name }}"
         state: absent
 
     - name: Stoping the systemd service
       systemd:
-        name: create_dir_for_sphinx.service
+        name: "{{ service_sphinx_start_name }}"
         state: stopped
         enabled: no
 
     - name: Remove the systemd service file
       file:
-        path: /etc/systemd/system/create_dir_for_sphinx.service
+        path: "{{ sphinx_start_unit }}"
         state: absent
 
     - name: Reload systemd to apply changes
@@ -78,7 +80,7 @@
 
     - name: Remove the script file
       file:
-        path: /usr/local/bin/create_dir_for_sphinx.sh
+        path: "{{ sphinx_start_script }}"
         state: absent
 
   when: sphinx_action == 'DELETE'

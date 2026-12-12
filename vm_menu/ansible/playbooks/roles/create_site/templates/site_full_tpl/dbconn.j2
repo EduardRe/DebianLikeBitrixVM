@@ -4,7 +4,7 @@ $DBType = 'mysql';
 $DBHost = 'localhost';
 $DBName = '{{ db_name }}';
 $DBLogin = '{{ db_user }}';
-$DBPassword = '{{ db_password }}';
+$DBPassword = '{{ db_password | replace("\\", "\\\\") | replace("'", "\\'") }}';
 $DBDebug = false;
 $DBDebugToFile = false;
 define('DELAY_DB_CONNECT', true);

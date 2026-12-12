@@ -1,0 +1,62 @@
+---
+- name: Create the first site's directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ user_server_sites }}"
+    group: "{{ group_user_server_sites }}"
+    mode: "{{ permissions_sites_dirs }}"
+  loop:
+    - "{{ document_root }}"
+    - "{{ document_root }}/bitrix"
+    - "{{ document_root }}/bitrix/php_interface"
+    - "{{ bx_temporary_files_directory }}"
+
+- name: Download the Bitrix installation and restore scripts
+  ansible.builtin.get_url:
+    url: "{{ item }}"
+    dest: "{{ document_root }}/{{ item | basename }}"
+    timeout: "{{ timeout_download_bitrix_install_files_new_site }}"
+    owner: "{{ user_server_sites }}"
+    group: "{{ group_user_server_sites }}"
+    mode: "{{ permissions_sites_files }}"
+  loop: "{{ bitrix_downloads }}"
+  register: bitrix_download_result
+  retries: 3
+  delay: 5
+  until: bitrix_download_result is succeeded
+
+- name: Set up the first site's files
+  ansible.builtin.template:
+    src: "roles/create_site/templates/site_full_tpl/{{ item.source }}.j2"
+    dest: "{{ document_root }}/{{ item.target }}"
+    owner: "{{ user_server_sites }}"
+    group: "{{ group_user_server_sites }}"
+    mode: "{{ item.mode | default(permissions_sites_files) }}"
+    force: false
+  vars:
+    file_names_download: "{{ bitrix_downloads | map('basename') | list }}"
+  loop:
+    - {source: index, target: index.html}
+    - {source: dbconn, target: bitrix/php_interface/dbconn.php, mode: "{{ private_file_mode }}"}
+    - {source: after_connect_d7, target: bitrix/php_interface/after_connect_d7.php}
+    - {source: .settings, target: bitrix/.settings.php, mode: "{{ private_file_mode }}"}
+  no_log: true
+
+- name: Install the first site's .htaccess
+  ansible.builtin.copy:
+    src: roles/create_site/files/site_files/.htaccess
+    dest: "{{ document_root }}/.htaccess"
+    owner: "{{ user_server_sites }}"
+    group: "{{ group_user_server_sites }}"
+    mode: "{{ permissions_sites_files }}"
+    force: false
+
+- name: Schedule Bitrix agents with the first site's PHP
+  ansible.builtin.include_tasks: add_cron_agents.yaml
+  vars:
+    path_file_run_cron: "{{ document_root }}{{ bx_cron_agents_path_file_after_document_root }}"
+    user_site: "{{ user_server_sites }}"
+    group_user_site: "{{ group_user_server_sites }}"
+    logs_path_dir: "{{ bx_cron_logs_path_dir }}"
+    logs_path_file: "{{ bx_cron_logs_path_file }}"

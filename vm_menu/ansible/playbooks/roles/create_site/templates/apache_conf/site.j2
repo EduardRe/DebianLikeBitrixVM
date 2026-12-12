@@ -1,4 +1,4 @@
-<VirtualHost *:8090>
+<VirtualHost *:{{ apache_backend_port }}>
 ServerName  {{ domain }}
 ServerAlias www.{{ domain }}
 ServerAdmin webmaster@localhost
@@ -34,7 +34,7 @@ LogLevel warn
 </DirectoryMatch>
 
 <Directory {{ path_sites }}/{{ domain }}>
-	Options Indexes FollowSymLinks MultiViews
+	Options FollowSymLinks
 	AllowOverride All
 	DirectoryIndex index.php index.html index.htm
 
@@ -62,29 +62,9 @@ LogLevel warn
         Require all denied
 	</Directory>
 
-	<Directory {{ path_sites }}/{{ domain }}/upload>
-		AllowOverride none
-		AddType text/plain php,php3,php4,php5,php6,phtml,pl,asp,aspx,cgi,dll,exe,ico,shtm,shtml,fcg,fcgi,fpl,asmx,pht
-		php_value engine off
-	</Directory>
+{% set php_site_root = path_sites ~ '/' ~ domain %}
+{% include 'php_upload_rules.j2' %}
 
-	<Directory {{ path_sites }}/{{ domain }}/upload/support/not_image>
-		AllowOverride none
-        Require all denied
-	</Directory>
-
-	<Directory {{ path_sites }}/{{ domain }}/bitrix/images>
-		AllowOverride none
-		AddType text/plain php,php3,php4,php5,php6,phtml,pl,asp,aspx,cgi,dll,exe,ico,shtm,shtml,fcg,fcgi,fpl,asmx,pht
-		php_value engine off
-	</Directory>
-
-	<Directory {{ path_sites }}/{{ domain }}/bitrix/tmp>
-		AllowOverride none
-		AddType text/plain php,php3,php4,php5,php6,phtml,pl,asp,aspx,cgi,dll,exe,ico,shtm,shtml,fcg,fcgi,fpl,asmx,pht
-		php_value engine off
-	</Directory>
-
-    php_admin_value sendmail_path "{{ smtp_path_wrapp_script_sh }} {{ domain }}"
+    Include "{{ path_apache_site_php }}/{{ domain }}.conf"
 
 </VirtualHost>

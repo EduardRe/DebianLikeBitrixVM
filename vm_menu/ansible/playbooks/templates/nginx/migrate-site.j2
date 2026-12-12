@@ -1,0 +1,16 @@
+{# The 12.x certificate role writes the active directives inside the vhost. #}
+{% set kind = 'default' if domain == default_site_domain else 'site' %}
+{% set fresh = lookup('ansible.builtin.template', playbook_dir ~ '/roles/create_site/templates/nginx_conf/' ~ kind ~ '.j2') %}
+{% set path = path_nginx_sites_conf ~ '/' ~ domain ~ '.conf' %}
+{% if path is file %}
+{% set previous = lookup('ansible.builtin.file', path) %}
+{% set pattern = '(?ms)^[ \t]*### START PLEASE [^\n]*MANAGED SSL CERTS[^\n]*\n.*?^[ \t]*### END PLEASE [^\n]*MANAGED SSL CERTS[^\n]*$' %}
+{% set old_blocks = previous | regex_findall(pattern) %}
+{% set new_blocks = fresh | regex_findall(pattern) %}
+{% if old_blocks | length != 1 or new_blocks | length != 1 %}
+{{ undef(hint='Cannot safely preserve the managed SSL block in ' ~ path) }}
+{% endif %}
+{{ fresh | replace(new_blocks[0], old_blocks[0]) -}}
+{% else %}
+{{ fresh -}}
+{% endif %}

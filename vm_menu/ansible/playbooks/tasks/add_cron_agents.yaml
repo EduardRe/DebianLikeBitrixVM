@@ -16,5 +16,8 @@
     day: "*"
     month: "*"
     weekday: "*"
-    job: "php {{ path_file_run_cron }} > {{ logs_path_dir }}/site_{{ domain }}_{{ logs_path_file }}"
+    job: >-
+      test -r {{ path_file_run_cron | quote }} &&
+      {{ site_php_command | quote }} {{ (path_apache_site_php ~ '/' ~ domain ~ '.conf') | quote }}
+      {{ path_file_run_cron | quote }} > {{ (logs_path_dir ~ '/site_' ~ domain ~ '_' ~ logs_path_file) | quote }}
     user: "{{ user_site }}"

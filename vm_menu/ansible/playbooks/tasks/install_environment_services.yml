@@ -1,0 +1,88 @@
+---
+- name: Install base packages without starting the web servers on the same port
+  ansible.builtin.apt:
+    name: "{{ install_packages }}"
+    state: present
+    install_recommends: false
+    cache_valid_time: 3600
+    lock_timeout: 120
+    policy_rc_d: 101
+
+- name: Create the private directory for installation credentials
+  ansible.builtin.file:
+    path: "{{ install_state_directory }}"
+    state: directory
+    owner: "{{ system_file_user }}"
+    group: "{{ system_file_group }}"
+    mode: "{{ private_directory_mode }}"
+
+- name: Generate or retrieve installation credentials
+  ansible.builtin.set_fact:
+    db_password: "{{ lookup('ansible.builtin.password', install_db_password_file, chars=['ascii_letters', 'digits'], length=db_password_length | int) }}"
+    site_user_password: "{{ lookup('ansible.builtin.password', install_site_user_password_file, chars=['ascii_letters', 'digits'], length=db_password_length | int) }}"
+    crypto_key: "{{ lookup('ansible.builtin.password', install_state_directory ~ '/site-crypto-key', chars=['hexdigits'], length=site_crypto_key_length | int) | lower }}"
+    push_key: "{{ lookup('ansible.builtin.password', install_state_directory ~ '/push-signing-key', chars=['ascii_letters', 'digits'], length=push_signing_key_length | int) }}"
+  no_log: true
+
+- name: Configure MariaDB
+  ansible.builtin.copy:
+    dest: /etc/mysql/mariadb.conf.d/60-debian-like-bitrixvm.cnf
+    owner: "{{ system_file_user }}"
+    group: "{{ system_file_group }}"
+    mode: "{{ system_file_mode }}"
+    content: |
+      [mariadbd]
+      bind-address = {{ local_service_host }}
+      character-set-server = {{ db_character_set_server }}
+      collation-server = {{ db_collation_server }}
+      innodb_strict_mode = {{ db_innodb_strict_mode }}
+  register: mariadb_config
+
+- name: Configure the local Redis listener used by Bitrix Push
+  ansible.builtin.lineinfile:
+    path: "{{ redis_config }}"
+    regexp: "^{{ item.key }}\\s+"
+    line: "{{ item.key }} {{ item.value }}"
+  loop:
+    - {key: bind, value: "{{ local_service_host }}"}
+    - {key: port, value: "{{ redis_port }}"}
+  register: redis_settings
+
+- name: Enable MariaDB, Redis and cron
+  ansible.builtin.systemd_service:
+    name: "{{ item.service }}"
+    enabled: true
+    state: "{{ 'restarted' if item.config_changed else 'started' }}"
+  loop:
+    - {service: "{{ service_mariadb_name }}", config_changed: "{{ mariadb_config.changed }}"}
+    - {service: "{{ service_redis_name }}", config_changed: "{{ redis_settings.changed }}"}
+    - {service: "{{ service_cron_name }}", config_changed: false}
+
+- name: Create the first site's database
+  community.mysql.mysql_db:
+    name: "{{ db_name }}"
+    encoding: "{{ db_character_set_server }}"
+    collation: "{{ db_collation_server }}"
+    login_unix_socket: "{{ db_socket }}"
+    config_file: ''
+    state: present
+
+- name: Set the first site's database collation
+  community.mysql.mysql_query:
+    login_unix_socket: "{{ db_socket }}"
+    config_file: ''
+    query: >
+      ALTER DATABASE `{{ db_name }}`
+      CHARACTER SET {{ db_character_set_server }}
+      COLLATE {{ db_collation_server }}
+
+- name: Grant the first site's user access to its own database
+  community.mysql.mysql_user:
+    name: "{{ db_user }}"
+    host: localhost
+    password: "{{ db_password }}"
+    priv: "{{ db_name }}.*:ALL"
+    login_unix_socket: "{{ db_socket }}"
+    config_file: ''
+    state: present
+  no_log: true

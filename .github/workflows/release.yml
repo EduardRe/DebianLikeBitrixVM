@@ -26,14 +26,14 @@ jobs:
       - name: Подготовить заголовок и описание
         env:
           RELEASE_BRANCH: ${{ github.ref_name }}
-        run: python3 .github/scripts/prepare_release.py "$RELEASE_BRANCH" "$RUNNER_TEMP/dlbv-release"
+        run: python3 .github/scripts/prepare_release.py "$RELEASE_BRANCH" "$RUNNER_TEMP/project-release"
 
       - name: Опубликовать релиз
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
-          release_dir="$RUNNER_TEMP/dlbv-release"
+          release_dir="$RUNNER_TEMP/project-release"
           read -r tag < "$release_dir/tag.txt"
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "Релиз $tag уже существует."

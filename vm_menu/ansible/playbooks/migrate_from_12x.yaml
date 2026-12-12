@@ -1,0 +1,278 @@
+---
+- name: Migrate an existing Debian 12 Bitrix environment to Debian 13
+  hosts: localhost
+  connection: local
+  become: true
+  gather_facts: true
+
+  vars:
+    domain: "{{ default_site_domain }}"
+    document_root: "{{ default_full_path_site }}"
+    db_name: "{{ default_db_name }}"
+    db_user: "{{ default_db_user }}"
+    bx_temporary_files_directory: "{{ path_sites }}/tmp/{{ db_name }}/"
+    extra_site_domains: []
+
+  tasks:
+    - name: Refuse migration on other systems
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.distribution == 'Debian'
+          - ansible_facts.distribution_major_version == '13'
+          - ansible_facts.distribution_release == 'trixie'
+        fail_msg: Migrate the OS to Debian 13 (trixie) before applying the 13.x stack.
+
+    - name: Install 13.x packages without starting web servers on the distribution ports
+      ansible.builtin.apt:
+        name: "{{ install_packages }}"
+        state: present
+        install_recommends: false
+        cache_valid_time: 3600
+        lock_timeout: 120
+        policy_rc_d: 101
+
+    - name: Create the private directory for installation state
+      ansible.builtin.file:
+        path: "{{ install_state_directory }}"
+        state: directory
+        owner: "{{ system_file_user }}"
+        group: "{{ system_file_group }}"
+        mode: "{{ private_directory_mode }}"
+
+    - name: Configure MariaDB without changing existing databases
+      ansible.builtin.copy:
+        dest: /etc/mysql/mariadb.conf.d/60-debian-like-bitrixvm.cnf
+        owner: "{{ system_file_user }}"
+        group: "{{ system_file_group }}"
+        mode: "{{ system_file_mode }}"
+        content: |
+          [mariadbd]
+          bind-address = {{ local_service_host }}
+          innodb_strict_mode = {{ db_innodb_strict_mode }}
+      register: mariadb_config
+
+    - name: Configure the local Redis listener used by Bitrix Push
+      ansible.builtin.lineinfile:
+        path: "{{ redis_config }}"
+        regexp: "^{{ item.key }}\\s+"
+        line: "{{ item.key }} {{ item.value }}"
+      loop:
+        - {key: bind, value: "{{ local_service_host }}"}
+        - {key: port, value: "{{ redis_port }}"}
+      register: redis_settings
+
+    - name: Enable MariaDB, Redis and cron
+      ansible.builtin.systemd_service:
+        name: "{{ item.service }}"
+        enabled: true
+        state: "{{ 'restarted' if item.config_changed else 'started' }}"
+      loop:
+        - {service: "{{ service_mariadb_name }}", config_changed: "{{ mariadb_config.changed }}"}
+        - {service: "{{ service_redis_name }}", config_changed: "{{ redis_settings.changed }}"}
+        - {service: "{{ service_cron_name }}", config_changed: false}
+
+    - name: Configure the previous Apache PHP version for the first site
+      ansible.builtin.include_role:
+        name: site_php
+      vars:
+        site_php_apply_now: false
+
+    - name: Configure the previous Apache PHP version for additional sites
+      ansible.builtin.include_role:
+        name: site_php
+      vars:
+        domain: "{{ item }}"
+        site_php_apply_now: false
+      loop: "{{ extra_site_domains }}"
+      when: extra_site_domains | length > 0
+
+    - name: Enable Sury when only the CLI needs it
+      ansible.builtin.include_role:
+        name: site_php
+        tasks_from: sury.yml
+      when: site_php_version == debian_php_version and migration_cli_php_version != debian_php_version
+
+    - name: Install the original CLI and extensions when its version differs from Apache
+      ansible.builtin.apt:
+        name: >-
+          {{ site_php_extensions | reject('equalto', 'fpm')
+             | reject('in', ['opcache'] if migration_cli_php_version is version('8.5', '>=') else [])
+             | map('regex_replace', '^', 'php' ~ migration_cli_php_version ~ '-') | list }}
+        state: present
+        install_recommends: false
+      when: migration_cli_php_version != site_php_version
+
+    - name: Restore the system PHP CLI used by cron and console commands
+      ansible.builtin.command:
+        argv: [update-alternatives, --set, php, "/usr/bin/php{{ migration_cli_php_version }}"]
+      register: migration_cli_selection
+      changed_when: migration_cli_selection.stdout | length > 0
+
+    - name: Install or refresh the SMTP wrapper
+      ansible.builtin.include_role:
+        name: settings_smtp_sites
+      vars:
+        is_new_install_env: 'Y'
+
+    - name: Stop the Debian 12 Push unit if it is still present
+      ansible.builtin.systemd_service:
+        name: "{{ item }}"
+        state: stopped
+        enabled: false
+      loop:
+        - push-server
+      failed_when: false
+
+    - name: Read the existing Bitrix Push signing key
+      ansible.builtin.slurp:
+        src: "{{ push_server_config }}"
+      register: existing_push_config
+      failed_when: false
+
+    - name: Reuse the existing Push key from Debian 12
+      ansible.builtin.set_fact:
+        push_key: "{{ (existing_push_config.content | b64decode | regex_findall('SECURITY_KEY=\"([^\"]+)\"'))[0] }}"
+      when:
+        - existing_push_config.content is defined
+        - (existing_push_config.content | b64decode | regex_findall('SECURITY_KEY=\"([^\"]+)\"')) | length > 0
+      no_log: true
+
+    - name: Generate a Push key when the Debian 12 config has none
+      ansible.builtin.set_fact:
+        push_key: "{{ lookup('ansible.builtin.password', install_state_directory ~ '/push-signing-key', chars=['ascii_letters', 'digits'], length=push_signing_key_length | int) }}"
+      when: push_key is not defined or push_key | length == 0
+      no_log: true
+
+    - name: Install the 13.x Bitrix Push service
+      ansible.builtin.include_role:
+        name: bitrix_push
+
+    - name: Apply the 13.x Nginx and Apache layout
+      ansible.builtin.import_tasks: tasks/migrate_web.yml
+
+    - name: Ensure additional site Nginx setting directories exist
+      ansible.builtin.file:
+        path: "{{ path_nginx }}/custom_conf.d/site_settings/{{ item }}"
+        state: directory
+        owner: "{{ system_file_user }}"
+        group: "{{ system_file_group }}"
+        mode: "{{ system_directory_mode }}"
+      loop: "{{ extra_site_domains }}"
+
+    - name: Keep existing TLS snippets for additional sites
+      ansible.builtin.template:
+        src: roles/create_site/templates/nginx_conf/ssl_default.conf.j2
+        dest: "{{ path_nginx }}/ssl_conf/ssl_{{ item }}.conf"
+        mode: "{{ system_file_mode }}"
+        force: false
+      loop: "{{ extra_site_domains }}"
+
+    - name: Render Apache virtual hosts for additional sites
+      ansible.builtin.template:
+        src: roles/create_site/templates/apache_conf/site.j2
+        dest: "{{ path_apache_sites_conf }}/{{ item }}.conf"
+        mode: "{{ system_file_mode }}"
+        backup: true
+      vars:
+        domain: "{{ item }}"
+      loop: "{{ extra_site_domains }}"
+
+    - name: Enable additional Apache virtual hosts
+      ansible.builtin.file:
+        src: "{{ path_apache_sites_conf }}/{{ item }}.conf"
+        dest: "{{ path_apache_sites_enabled }}/{{ item }}.conf"
+        state: link
+        force: true
+      loop: "{{ extra_site_domains }}"
+
+    - name: Enable additional Nginx virtual hosts
+      ansible.builtin.file:
+        src: "{{ path_nginx_sites_conf }}/{{ item }}.conf"
+        dest: "{{ path_nginx_sites_enabled }}/{{ item }}.conf"
+        state: link
+        force: true
+      loop: "{{ extra_site_domains }}"
+
+    - name: Keep www-data as a login account without changing its password
+      ansible.builtin.user:
+        name: "{{ user_server_sites }}"
+        shell: "{{ site_user_shell }}"
+        home: "{{ site_user_home }}"
+        create_home: false
+        move_home: false
+
+    - name: Create the site user's SSH directory
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: "{{ user_server_sites }}"
+        group: "{{ group_user_server_sites }}"
+        mode: "{{ item.mode }}"
+      loop:
+        - {path: "/home/{{ user_server_sites }}", mode: "{{ system_directory_mode }}"}
+        - {path: "/home/{{ user_server_sites }}/.ssh", mode: "{{ private_directory_mode }}"}
+
+    - name: Generate an SSH key for the site user when missing
+      ansible.builtin.command:
+        cmd: ssh-keygen -t rsa -b 2048 -f /home/{{ user_server_sites }}/.ssh/id_rsa -N ""
+        creates: /home/{{ user_server_sites }}/.ssh/id_rsa
+
+    - name: Restore ownership of the site user's SSH directory
+      ansible.builtin.file:
+        path: /home/{{ user_server_sites }}
+        owner: "{{ user_server_sites }}"
+        group: "{{ group_user_server_sites }}"
+        recurse: true
+
+    - name: Link the site user's SSH directory into the sites root
+      ansible.builtin.file:
+        src: /home/{{ user_server_sites }}/.ssh
+        dest: "{{ site_user_home }}/.ssh"
+        state: link
+        force: true
+
+    - name: Preserve the Debian 12 Bitrix VM emulation state for PHP-FPM
+      tags: bitrix_vm_emulation
+      block:
+        - name: Read the effective version exported by Apache envvars
+          ansible.builtin.command:
+            argv:
+              - /bin/bash
+              - -c
+              - 'unset "$2" || exit 2; source "$1" >/dev/null || exit 2; printenv "$2"'
+              - bash
+              - "{{ bitrix_vm_env_file }}"
+              - "{{ bitrix_vm_variable }}"
+          register: emulation_version
+          changed_when: false
+          failed_when: emulation_version.rc not in [0, 1]
+
+        - name: Forward the existing emulation version to PHP-FPM
+          ansible.builtin.copy:
+            dest: "{{ bitrix_vm_apache_config }}"
+            content: "PassEnv {{ bitrix_vm_variable }}\n"
+            mode: "{{ system_file_mode }}"
+          when: emulation_version.stdout | length > 0
+
+        - name: Keep emulation disabled when no version was exported
+          ansible.builtin.file:
+            path: "{{ bitrix_vm_apache_config }}"
+            state: absent
+          when: emulation_version.stdout | length == 0
+
+    - name: Validate Apache and Nginx before applying the new configuration
+      ansible.builtin.command:
+        argv: "{{ item }}"
+      changed_when: false
+      loop:
+        - "{{ apache_config_test_command }}"
+        - "{{ nginx_config_test_command }}"
+
+    - name: Enable and start the configured web services
+      ansible.builtin.systemd_service:
+        name: "{{ item }}"
+        enabled: true
+        state: restarted
+      loop:
+        - "{{ service_apache_name }}"
+        - "{{ service_nginx_name }}"

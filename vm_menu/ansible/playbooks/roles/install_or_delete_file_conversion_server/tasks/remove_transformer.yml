@@ -1,53 +1,122 @@
 ---
-# rabbitmq
-#- name: Delete user bx_transformer_rabbitmq_user
-#  community.rabbitmq.rabbitmq_user:
-#    user: "{{ bx_transformer_rabbitmq_user }}"
-#    state: absent
+- name: Require a recorded or legacy converter installation before removal
+  ansible.builtin.assert:
+    that: transformer_installation_record.stat.exists or transformer_worker_unit.stat.exists
+    fail_msg: 'An existing RabbitMQ installation alone does not belong to the file conversion server.'
 
-- name: Disable rabbitmq-server
-  service:
-    name: rabbitmq-server
+- name: Read the converter installation record
+  ansible.builtin.set_fact:
+    transformer_record: "{{ lookup('ansible.builtin.file', transformer_state_file) | from_json }}"
+  when: transformer_installation_record.stat.exists
+
+- name: Restore the recorded site and package names for removal
+  ansible.builtin.set_fact:
+    transformer_remove_site: "{{ transformer_record.full_path_site | default(full_path_site) }}"
+    transformer_remove_packages: "{{ transformer_record.packages | default(transformer_packages) }}"
+
+- name: Locate the site used by an earlier converter unit
+  ansible.builtin.command:
+    argv: [systemctl, show, --property=WorkingDirectory, --value, "{{ service_transformer_name }}"]
+  register: transformer_legacy_site
+  changed_when: false
+  when: not transformer_installation_record.stat.exists
+
+- name: Restore the site configured in the earlier converter unit
+  ansible.builtin.set_fact:
+    transformer_remove_site: "{{ transformer_legacy_site.stdout }}"
+  when:
+    - not transformer_installation_record.stat.exists
+    - transformer_legacy_site.stdout | default('') | length > 0
+
+- name: Ensure APT will remove only converter packages
+  when: transformer_remove_packages | length > 0
+  block:
+    - name: Simulate purging the converter packages
+      ansible.builtin.command:
+        argv: "{{ ['apt-get', '--simulate', '-o', 'APT::Get::AutomaticRemove=false', 'purge', '--'] + transformer_remove_packages }}"
+      environment:
+        LC_ALL: C
+      register: transformer_remove_plan
+      changed_when: false
+      check_mode: false
+
+    - name: Reject an APT plan that would remove other packages
+      ansible.builtin.assert:
+        that: >-
+          (transformer_remove_plan.stdout | regex_findall('(?m)^(?:Remv|Purg) ([^\\s:]+)')
+          | difference(transformer_remove_packages)) | length == 0
+        fail_msg: 'APT would also remove packages outside the converter installation record.'
+
+- name: Stop and disable the worker if the service was created
+  ansible.builtin.systemd_service:
+    name: "{{ service_transformer_name }}"
     state: stopped
     enabled: false
+  when: ansible_facts.services.get(service_transformer_name ~ '.service', {}).get('status', 'not-found') != 'not-found'
 
-# transformer service
-- name: Disable service
-  service:
-    name: transformer.service
+- name: Stop and disable RabbitMQ if it belongs to this installation
+  ansible.builtin.systemd_service:
+    name: "{{ service_transformer_rabbitmq_name }}"
     state: stopped
     enabled: false
+  when:
+    - transformer_rabbitmq_package in transformer_remove_packages
+    - ansible_facts.services.get(service_transformer_rabbitmq_name ~ '.service', {}).get('status', 'not-found') != 'not-found'
 
-- name: Execute_php_script.yml
-  include_tasks: execute_php_script.yml
+- name: Check whether the site's converter configuration was attempted
+  ansible.builtin.stat:
+    path: "{{ transformer_site_marker }}"
+  register: transformer_site_configuration
+
+- name: Check whether the selected site can still be cleaned up
+  ansible.builtin.stat:
+    path: "{{ transformer_remove_site | regex_replace('/+$', '') }}{{ bx_core_prolog_path_after_document_root }}"
+    follow: true
+  register: transformer_remove_core
+
+- name: Clear the portal's converter settings if its core exists
+  ansible.builtin.include_tasks: execute_php_script.yml
   vars:
     php_script: transformers_cleanup.php
+    transformer_script_docroot: "{{ transformer_remove_site }}"
+  when:
+    - transformer_remove_core.stat.isreg | default(false)
+    - transformer_site_configuration.stat.exists or not transformer_installation_record.stat.exists
 
-- name: Delete files and directories
-  file:
+- name: Remove converter service files and directories
+  ansible.builtin.file:
     path: "{{ item }}"
     state: absent
   loop:
-    - "/var/run/transformer"
-    - "/var/log/transformer"
-    - "/etc/systemd/system/transformer.service"
-    - "/usr/local/bin/transformer-workerd"
-    - "/etc/tmpfiles.d/transformer.conf"
-    - "/etc/cron.d/bx_transformer"
-    - "/opt/cronscripts/bx_cleanup.sh"
+    - "{{ transformer_runtime_directory }}"
+    - "{{ transformer_log_directory }}"
+    - "{{ transformer_service_file }}"
+    - "{{ transformer_cron_file }}"
+    - "{{ transformer_cleanup_script }}"
 
-- name: Reload systemctl-daemon
-  systemd:
-    daemon_reload: true
-
-- name: Delete apps
-  apt:
-    name: "{{ item }}"
-    purge: true
-    autoremove: true
+- name: Remove scripts from an earlier worker installation
+  ansible.builtin.file:
+    path: "{{ item }}"
     state: absent
   loop:
-    - erlang
-    - ffmpeg
-    - libreoffice-nogui
-    - rabbitmq-server
+    - "{{ transformer_legacy_launcher }}"
+    - "{{ transformer_legacy_tmpfiles }}"
+  when: not transformer_installation_record.stat.exists
+
+- name: Reload systemd after removing the worker unit
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: transformer_worker_unit.stat.exists
+
+- name: Purge the converter packages
+  ansible.builtin.apt:
+    name: "{{ transformer_remove_packages }}"
+    purge: true
+    autoremove: false
+    state: absent
+  when: transformer_remove_packages | length > 0
+
+- name: Remove the converter installation record after cleanup
+  ansible.builtin.file:
+    path: "{{ transformer_state_directory }}"
+    state: absent

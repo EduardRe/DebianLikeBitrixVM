@@ -1,0 +1,65 @@
+---
+- name: Ensure the sites root exists for the site user home
+  ansible.builtin.file:
+    path: "{{ site_user_home }}"
+    state: directory
+    owner: "{{ user_server_sites }}"
+    group: "{{ group_user_server_sites }}"
+    mode: "{{ permissions_sites_dirs }}"
+
+- name: Create the site user's login directories
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ user_server_sites }}"
+    group: "{{ group_user_server_sites }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - {path: "/home/{{ user_server_sites }}", mode: "{{ system_directory_mode }}"}
+    - {path: "/home/{{ user_server_sites }}/.ssh", mode: "{{ private_directory_mode }}"}
+
+- name: Generate an SSH key for the site user
+  ansible.builtin.command:
+    cmd: ssh-keygen -t rsa -b 2048 -f /home/{{ user_server_sites }}/.ssh/id_rsa -N ""
+    creates: /home/{{ user_server_sites }}/.ssh/id_rsa
+
+- name: Allow the site user to log in with the generated key
+  ansible.builtin.copy:
+    src: /home/{{ user_server_sites }}/.ssh/id_rsa.pub
+    dest: /home/{{ user_server_sites }}/.ssh/authorized_keys
+    remote_src: true
+    owner: "{{ user_server_sites }}"
+    group: "{{ group_user_server_sites }}"
+    mode: "{{ private_file_mode }}"
+
+- name: Restore ownership of the site user's SSH directory
+  ansible.builtin.file:
+    path: /home/{{ user_server_sites }}
+    owner: "{{ user_server_sites }}"
+    group: "{{ group_user_server_sites }}"
+    recurse: true
+
+- name: Make the site user a login account
+  ansible.builtin.user:
+    name: "{{ user_server_sites }}"
+    password: "{{ site_user_password | password_hash('sha512') }}"
+    shell: "{{ site_user_shell }}"
+    home: "{{ site_user_home }}"
+    create_home: false
+    move_home: false
+    update_password: always
+  no_log: true
+
+- name: Link the site user's SSH directory into the sites root
+  ansible.builtin.file:
+    src: /home/{{ user_server_sites }}/.ssh
+    dest: "{{ site_user_home }}/.ssh"
+    state: link
+    force: true
+
+- name: Keep the sites SSH link owned by the site user
+  ansible.builtin.include_tasks: tasks/change_owner_and_group_symbolic_links.yaml
+  vars:
+    path_links:
+      - .ssh
+    full_path: "{{ site_user_home }}"

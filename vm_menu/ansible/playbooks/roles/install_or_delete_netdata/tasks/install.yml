@@ -1,0 +1,127 @@
+---
+- name: Require a loopback address for Netdata
+  ansible.builtin.assert:
+    that: netdata_bind_ip is match('^127(?:[.][0-9]{1,3}){3}$')
+    fail_msg: Netdata must be bound to the IPv4 loopback interface.
+
+- name: Create the private Netdata installation directory
+  ansible.builtin.file:
+    path: "{{ netdata_install_state_dir }}"
+    state: directory
+    owner: "{{ system_file_user }}"
+    group: "{{ system_file_group }}"
+    mode: "{{ private_directory_mode }}"
+
+- name: Record the state before the first installation attempt
+  ansible.builtin.include_tasks: record.yml
+  when: not netdata_state_status.stat.exists
+
+- name: Read the saved Netdata installation state
+  ansible.builtin.slurp:
+    src: "{{ netdata_state_file }}"
+  register: netdata_install_snapshot
+
+- name: Create the Netdata configuration directory
+  ansible.builtin.file:
+    path: "{{ netdata_config_file | dirname }}"
+    state: directory
+    mode: "{{ system_directory_mode }}"
+
+- name: Set Netdata's local listener before the agent starts
+  community.general.ini_file:
+    path: "{{ netdata_config_file }}"
+    section: web
+    option: "{{ item.option }}"
+    value: "{{ item.value }}"
+    mode: "{{ system_file_mode }}"
+  loop:
+    - {option: bind to, value: "{{ netdata_bind_ip }}"}
+    - {option: default port, value: "{{ netdata_port }}"}
+
+- name: Download the official Netdata installer
+  ansible.builtin.get_url:
+    url: "{{ netdata_installer_url }}"
+    dest: "{{ netdata_installer_file }}"
+    mode: "{{ private_file_mode }}"
+    timeout: 30
+  register: netdata_installer_download
+  retries: 3
+  delay: 3
+  until: netdata_installer_download is succeeded
+
+- name: Install Netdata and verify that it only listens locally
+  block:
+    - name: Run the Netdata installer
+      ansible.builtin.command:
+        argv: [/bin/sh, "{{ netdata_installer_file }}", --non-interactive]
+
+    - name: Wait for the local Netdata listener
+      ansible.builtin.wait_for:
+        host: "{{ netdata_bind_ip }}"
+        port: "{{ netdata_port }}"
+        timeout: 15
+
+    - name: Read the addresses listening on the Netdata port
+      ansible.builtin.command:
+        argv: [ss, -ltnH, "sport = :{{ netdata_port }}"]
+      changed_when: false
+      register: netdata_listeners
+
+    - name: Check the listener address
+      ansible.builtin.assert:
+        that:
+          - netdata_listeners.stdout_lines | length == 1
+          - netdata_listeners.stdout.split()[3] == (netdata_bind_ip ~ ':' ~ netdata_port)
+        fail_msg: Netdata is listening on an unexpected address.
+  rescue:
+    - name: Check whether the installer registered the Netdata service
+      ansible.builtin.service_facts:
+
+    - name: Stop Netdata when installation or the listener check fails
+      ansible.builtin.systemd_service:
+        name: "{{ service_netdata_name }}"
+        state: stopped
+      when: (service_netdata_name ~ '.service') in ansible_facts.services
+
+    - name: Report the failed step
+      ansible.builtin.fail:
+        msg: "Netdata installation stopped at '{{ ansible_failed_task.name }}'."
+  always:
+    - name: List the packages after the installation attempt
+      ansible.builtin.package_facts:
+        manager: apt
+
+    - name: Save the Netdata packages added by the installer
+      ansible.builtin.copy:
+        dest: "{{ netdata_packages_file }}"
+        content: >-
+          {{ ansible_facts.packages.keys() | select('match', netdata_package_pattern)
+             | difference((netdata_install_snapshot.content | b64decode | from_json).packages_before)
+             | sort | to_nice_json }}
+        mode: "{{ private_file_mode }}"
+
+- name: Install the Netdata password file
+  ansible.builtin.copy:
+    src: "{{ netdata_auth_source }}"
+    dest: "{{ netdata_nginx_auth_file }}"
+    mode: "{{ system_file_mode }}"
+  no_log: true
+
+- name: Install Netdata's Nginx upstream and Basic Auth route
+  ansible.builtin.template:
+    src: "{{ role_path }}/files/nginx/{{ item.source }}"
+    dest: "{{ item.path }}"
+    mode: "{{ system_file_mode }}"
+  loop:
+    - {source: custom_conf.d/section_http/upstream_netdata.conf, path: "{{ netdata_nginx_files[0].path }}"}
+    - {source: custom_conf.d/section_listen_http_and_https/netdata.conf, path: "{{ netdata_nginx_files[1].path }}"}
+
+- name: Validate the Nginx configuration
+  ansible.builtin.command:
+    argv: "{{ nginx_config_test_command }}"
+  changed_when: false
+
+- name: Reload Nginx with the Netdata route
+  ansible.builtin.systemd_service:
+    name: "{{ service_nginx_name }}"
+    state: reloaded

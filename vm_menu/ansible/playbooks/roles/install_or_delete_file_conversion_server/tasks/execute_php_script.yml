@@ -1,48 +1,42 @@
 ---
-- name: Create main temporary directory
-  file:
-    path: "{{ bx_transformer_cache_directory }}"
+- name: Create a temporary directory for this PHP invocation
+  ansible.builtin.tempfile:
     state: directory
-    mode: '0750'
-    owner: "{{ bx_transformer_bx_ansible_owner }}"
-    group: "{{ bx_transformer_bx_ansible_group }}"
+    prefix: transformer-php-
+  register: transformer_php_tmp
 
-- name: Get the current timestamp
-  set_fact:
-    current_time: "{{ ansible_date_time.year }}{{ ansible_date_time.month }}{{ ansible_date_time.day }}{{ ansible_date_time.hour }}{{ ansible_date_time.minute }}{{ ansible_date_time.second }}"
+- name: Execute the PHP script and remove it afterward
+  block:
+    - name: Give the site user access to its script directory
+      ansible.builtin.file:
+        path: "{{ transformer_php_tmp.path }}"
+        owner: "{{ user_server_sites }}"
+        group: "{{ group_user_server_sites }}"
+        mode: "{{ private_directory_mode }}"
 
-- name: Generate a random string
-  set_fact:
-    random_str: "{{ lookup('community.general.random_string', length=4, upper=False, special=false, numbers=false) }}"
+    - name: Render the converter PHP script
+      ansible.builtin.template:
+        src: "{{ php_script }}.j2"
+        dest: "{{ transformer_php_tmp.path }}/{{ php_script }}"
+        owner: "{{ user_server_sites }}"
+        group: "{{ group_user_server_sites }}"
+        mode: "{{ private_file_mode }}"
+      no_log: true
 
-- name: Combine timestamp and random string to create unique id
-  set_fact:
-    bx_unique_id: "{{ current_time }}-{{ random_str }}"
-
-- name: Create site directory
-  file:
-    path: "{{ bx_transformer_cache_directory }}/{{ domain }}-{{ bx_unique_id }}"
-    state: directory
-    mode: '0750'
-    owner: "{{ bx_transformer_bx_ansible_owner }}"
-    group: "{{ bx_transformer_bx_ansible_group }}"
-
-- name: Create php-script
-  template:
-    src: "{{ php_script }}.j2"
-    dest: "{{ bx_transformer_cache_directory }}/{{ domain }}-{{ bx_unique_id }}/{{ php_script }}"
-    owner: "{{ bx_transformer_bx_ansible_owner }}"
-    group: "{{ bx_transformer_bx_ansible_group }}"
-    mode: '0640'
-
-- name: Run php-script
-  command: php -f "{{ bx_transformer_cache_directory }}/{{ domain }}-{{ bx_unique_id }}/{{ php_script }}"
-  become: true
-  become_method: su
-  become_user: "{{ bx_transformer_bx_ansible_executer }}"
-  changed_when: false
-
-- name: Delete temporary directory
-  file:
-    path: "{{ bx_transformer_cache_directory }}/{{ domain }}-{{ bx_unique_id }}"
-    state: absent
+    - name: Run PHP as the site user
+      ansible.builtin.command:
+        argv:
+          - runuser
+          - --user
+          - "{{ user_server_sites }}"
+          - --
+          - "{{ transformer_php_command }}"
+          - -f
+          - "{{ transformer_php_tmp.path }}/{{ php_script }}"
+      changed_when: false
+      no_log: "{{ file_conversion_server_action == 'INSTALL' }}"
+  always:
+    - name: Delete the temporary PHP script and its directory
+      ansible.builtin.file:
+        path: "{{ transformer_php_tmp.path }}"
+        state: absent

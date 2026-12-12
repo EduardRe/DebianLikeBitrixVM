@@ -1,0 +1,29 @@
+server {
+    listen {{ local_service_host }}:{{ push_local_frontend_port }};
+    server_name localhost;
+
+    location {{ push_publish_route }} {
+        proxy_pass http://{{ local_service_host }}:{{ push_publish_port }};
+    }
+
+    location {{ push_rest_route }} {
+        proxy_pass http://{{ local_service_host }}:{{ push_publish_port }};
+    }
+
+    location / {
+        return 404;
+    }
+}
+
+server {
+    listen {{ push_mobile_http_port }};
+    listen {{ push_mobile_https_port }} ssl;
+    server_name _;
+
+    include ssl_conf/ssl_{{ default_site_domain }}.conf;
+    include {{ nginx_include_dir }}/push-sub.inc;
+
+    location / {
+        return 404;
+    }
+}

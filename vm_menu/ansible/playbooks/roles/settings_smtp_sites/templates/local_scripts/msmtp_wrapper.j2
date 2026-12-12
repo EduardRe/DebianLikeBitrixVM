@@ -7,7 +7,15 @@ CONFIG_FILE="{{ smtp_file_sites_config }}"
 ACCOUNT="$1"
 
 if command -v msmtp >/dev/null 2>&1; then
-    if grep -q "^[^#]*account\s\+$ACCOUNT" "$CONFIG_FILE"; then
+    if requested_account="$ACCOUNT" awk '
+        $1 == "account" {
+            name = $2
+            sub(/:.*/, "", name)
+            gsub(/^"|"$/, "", name)
+            if (name == ENVIRON["requested_account"]) found = 1
+        }
+        END { exit !found }
+    ' "$CONFIG_FILE"; then
         # If the account found, use it
         /usr/bin/msmtp -C "$CONFIG_FILE" -a "$ACCOUNT" -t
     else

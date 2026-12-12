@@ -1,0 +1,24 @@
+[Unit]
+Description=Bitrix Push (%i)
+Requires={{ service_redis_name }}.service
+After={{ service_redis_name }}.service
+
+[Service]
+User={{ push_run_user }}
+Group={{ push_run_group }}
+WorkingDirectory={{ push_path_package }}/package
+ExecStart=/usr/bin/node server.js --config "{{ push_path_config }}/%i.json"
+Restart=on-failure
+RestartSec=3
+StateDirectory={{ push_state_directory }}
+LogsDirectory={{ push_logs_directory }}
+UMask=0027
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+IPAddressDeny=any
+IPAddressAllow=localhost
+
+[Install]
+WantedBy=multi-user.target

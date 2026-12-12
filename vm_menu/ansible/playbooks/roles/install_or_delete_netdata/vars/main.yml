@@ -1,2 +1,10 @@
 ---
-# vars file for install_or_delete_netdata
+netdata_state_file: "{{ netdata_install_state_dir }}/before.json"
+netdata_packages_file: "{{ netdata_install_state_dir }}/packages.json"
+netdata_installer_file: "{{ netdata_install_state_dir }}/kickstart.sh"
+netdata_package_pattern: "^{{ netdata_package_name | regex_escape }}(?:-|$)"
+netdata_nginx_files:
+  - {key: upstream, path: "{{ path_nginx }}/custom_conf.d/section_http/upstream_netdata.conf"}
+  - {key: route, path: "{{ path_nginx }}/custom_conf.d/section_listen_http_and_https/netdata.conf"}
+  - {key: auth, path: "{{ netdata_nginx_auth_file }}"}
+netdata_config_entry: {key: agent, path: "{{ netdata_config_file }}"}

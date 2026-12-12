@@ -1,82 +1,13 @@
 ---
-# tasks file for install_or_delete_netdata
-- block:
-    - name: Installing Netdata
-      shell: wget -O /tmp/netdata-kickstart.sh https://get.netdata.cloud/kickstart.sh && sh /tmp/netdata-kickstart.sh --non-interactive
+- name: Check whether the menu has recorded this Netdata installation
+  ansible.builtin.stat:
+    path: "{{ netdata_state_file }}"
+  register: netdata_state_status
 
-    - name: Copying {{ service_nginx_name }} directory to /etc/{{ service_nginx_name }}
-      copy:
-        src: "nginx/"
-        dest: "/etc/{{ service_nginx_name }}/"
-
-    - name: Restarting Nginx
-      systemd:
-        name: "{{ service_nginx_name }}"
-        state: restarted
-
+- name: Install Netdata
+  ansible.builtin.import_tasks: install.yml
   when: netdata_action == 'INSTALL'
 
-- block:
-    - name: Find files deleting nginx configs
-      find:
-        paths: "{{ role_path }}/files/{{ service_nginx_name }}"
-        file_type: file
-        recurse: yes
-      register: found_files
-
-    - name: Deleting files in /etc/{{ service_nginx_name }}
-      file:
-        path: "/etc/nginx/{{ item.path | regex_replace('^' + role_path + '/files/'+ service_nginx_name +'/', '') }}"
-        state: absent
-      loop: "{{ found_files.files }}"
-
-    - name: Stoping Netdata service
-      systemd:
-        name: netdata
-        state: stopped
-
-    - name: Disable Netdata service
-      systemd:
-        name: netdata
-        enabled: no
-
-    - name: Deleting Netdata package
-      apt:
-        name: netdata
-        state: absent
-        purge: yes
-
-    - name: Deleting Netdata directory
-      file:
-        path: /usr/sbin/netdata
-        state: absent
-
-    - name: Deleting Netdata configuration files
-      file:
-        path: /etc/netdata
-        state: absent
-        recurse: yes
-      ignore_errors: yes
-
-
-    - name: Deleting Netdata logs
-      file:
-        path: /var/log/netdata
-        state: absent
-        recurse: yes
-      ignore_errors: yes
-
-    - name: Deleting Netdata user
-      user:
-        name: netdata
-        state: absent
-      ignore_errors: yes
-
-    - name: Restarting Nginx
-      systemd:
-        name: "{{ service_nginx_name }}"
-        state: restarted
-
+- name: Remove Netdata
+  ansible.builtin.import_tasks: delete.yml
   when: netdata_action == 'DELETE'
-
-

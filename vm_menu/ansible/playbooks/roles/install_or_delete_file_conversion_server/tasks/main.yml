@@ -1,5 +1,18 @@
 ---
 # tasks file for install_or_delete_file_conversion_server
+- name: Check for a recorded converter installation
+  ansible.builtin.stat:
+    path: "{{ transformer_state_file }}"
+  register: transformer_installation_record
+
+- name: Check for a converter worker unit from an earlier installation
+  ansible.builtin.stat:
+    path: "{{ transformer_service_file }}"
+  register: transformer_worker_unit
+
+- name: Inspect installed services
+  ansible.builtin.service_facts:
+
 - name: Create transformer
   include_tasks: create_transformer.yml
   when: file_conversion_server_action == 'INSTALL'

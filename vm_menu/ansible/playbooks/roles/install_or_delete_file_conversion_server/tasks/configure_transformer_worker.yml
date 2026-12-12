@@ -1,79 +1,73 @@
 ---
-- name: Execute php_script
-  include_tasks: execute_php_script.yml
+- name: Record that configuration of the selected site has started
+  ansible.builtin.copy:
+    dest: "{{ transformer_site_marker }}"
+    content: ''
+    owner: "{{ system_file_user }}"
+    group: "{{ system_file_group }}"
+    mode: "{{ private_file_mode }}"
+
+- name: Configure the Bitrix converter modules
+  ansible.builtin.include_tasks: execute_php_script.yml
   vars:
     php_script: transformers_install.php
-    php_server: "{{ cluster_web_server }}"
+    transformer_script_docroot: "{{ full_path_site }}"
 
-- name: Create runing scripts
-  template:
-    src: init.d-transformer-workerd.j2
-    dest: /usr/local/bin/transformer-workerd
-    mode: '0755'
-    owner: root
-    group: root
+- name: Verify the converter worker entry point
+  ansible.builtin.stat:
+    path: "{{ full_path_site | regex_replace('/+$', '') }}{{ transformer_worker_path_after_document_root }}"
+    follow: true
+  register: transformer_worker_script
 
-- name: Create service
-  template:
-    src: transformer.service.j2
-    dest: /etc/systemd/system/transformer.service
-    mode: '0644'
-    owner: root
-    group: root
+- name: Require the Bitrix converter worker script
+  ansible.builtin.assert:
+    that: transformer_worker_script.stat.isreg | default(false)
+    fail_msg: "Bitrix converter worker not found: {{ full_path_site | regex_replace('/+$', '') }}{{ transformer_worker_path_after_document_root }}"
 
-# /var/run/transformer
-- name: Create directories
-  file:
+- name: Create the cleanup script directory
+  ansible.builtin.file:
+    path: "{{ transformer_cleanup_script | dirname }}"
+    state: directory
+    mode: "{{ system_directory_mode }}"
+
+- name: Create the worker log and web cache directories
+  ansible.builtin.file:
     path: "{{ item }}"
     state: directory
-    owner: "{{ bx_transformer_bx_ansible_owner }}"
-    group: "{{ bx_transformer_bx_ansible_group }}"
-    mode: '0755'
+    owner: "{{ user_server_sites }}"
+    group: "{{ group_user_server_sites }}"
+    mode: "{{ system_directory_mode }}"
   loop:
-    - "/var/run/transformer"
-    - "/var/log/transformer"
-    - "/opt/cronscripts/"
-    - "/var/www/html/.cache"
+    - "{{ transformer_log_directory }}"
+    - "{{ transformer_web_cache_directory }}"
 
-- name: Create tmpfiles.d config
-  template:
-    src: transformer.conf.j2
-    dest: /etc/tmpfiles.d/transformer.conf
-    owner: root
-    group: root
-    mode: '0644'
+- name: Install the worker systemd unit
+  ansible.builtin.template:
+    src: transformer.service.j2
+    dest: "{{ transformer_service_file }}"
+    mode: "{{ system_file_mode }}"
+    owner: "{{ system_file_user }}"
+    group: "{{ system_file_group }}"
 
-- name: Re-run systemd-tmpfiles
-  command: systemd-tmpfiles --create /etc/tmpfiles.d/transformer.conf
-  changed_when: false
-
-- name: Reload systemctl-daemon
-  systemd_service:
+- name: Enable and start the converter worker
+  ansible.builtin.systemd_service:
+    name: "{{ service_transformer_name }}"
     daemon_reload: true
-
-- name: Start service
-  service:
-    name: transformer.service
     state: started
     enabled: true
 
-- name: Create bx_cleanup.sh
-  copy:
-    src: bx_cleanup.sh
-    dest: /opt/cronscripts/bx_cleanup.sh
-    owner: root
-    group: root
-    mode: '0755'
+- name: Install the converter cleanup script
+  ansible.builtin.template:
+    src: bx_cleanup.sh.j2
+    dest: "{{ transformer_cleanup_script }}"
+    owner: "{{ system_file_user }}"
+    group: "{{ system_file_group }}"
+    mode: "{{ system_executable_mode }}"
 
-- name: Create crontab file
-  file:
-    path: "/etc/cron.d/bx_transformer"
-    state: touch
-    owner: root
-    group: root
-    mode: '0644'
-
-- name: Configure Cleaner
-  lineinfile:
-    path: "/etc/cron.d/bx_transformer"
-    line: "10 * * * * {{ user_server_sites }} /opt/cronscripts/bx_cleanup.sh {{ full_path_site }}"
+- name: Schedule cleanup of converted files
+  ansible.builtin.copy:
+    dest: "{{ transformer_cron_file }}"
+    content: "10 * * * * {{ user_server_sites }} {{ transformer_cleanup_script | quote }} {{ full_path_site | quote }}\n"
+    owner: "{{ system_file_user }}"
+    group: "{{ system_file_group }}"
+    mode: "{{ system_file_mode }}"

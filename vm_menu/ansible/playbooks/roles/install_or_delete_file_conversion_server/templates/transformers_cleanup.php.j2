@@ -1,12 +1,12 @@
-<?
+<?php
 
 if(!isset($argv[0]) || empty($argv[0]))
 {
-	die(json_encode(['error' => 'for console only']));
+	echo json_encode(['error' => 'for console only']);
+	exit(1);
 }
 
-$address = "{{ domain }}";
-$docroot = "{{ full_path_site }}";
+$docroot = {{ transformer_script_docroot | to_json(ensure_ascii=false) }};
 
 define('NO_KEEP_STATISTIC', 'Y');
 define('NO_AGENT_STATISTIC','Y');
@@ -15,13 +15,15 @@ define('DisableEventsCheck', true);
 define('NO_AGENT_CHECK', true);
 
 $_SERVER['DOCUMENT_ROOT'] = $docroot;
+$core_prolog = $_SERVER['DOCUMENT_ROOT'] . {{ bx_core_prolog_path_after_document_root | to_json }};
 
-if(!file_exists($_SERVER['DOCUMENT_ROOT'].'/bitrix/modules/main/include/prolog_before.php'))
+if(!file_exists($core_prolog))
 {
-	die(json_encode(['error' => 'Bitrix core not found']));
+	echo json_encode(['error' => 'Bitrix core not found']);
+	exit(1);
 }
 /** @noinspection PhpIncludeInspection */
-require_once($_SERVER['DOCUMENT_ROOT'].'/bitrix/modules/main/include/prolog_before.php');
+require_once($core_prolog);
 
 $result = [];
 

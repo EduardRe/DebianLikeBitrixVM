@@ -4,6 +4,26 @@ dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$dir/utils.sh"
 source "$dir/actions.sh"
 
+menu_action() {
+  local status=0
+  "$@" || status=$?
+  press_any_key_to_return_menu
+  return "$status"
+}
+
+confirm_menu_action() {
+  local answer
+  while read -r -p "$1" answer; do
+    case $answer in
+      [Yy]*) return 0 ;;
+      [Nn]*) return 1 ;;
+      0) menu_cancel; return 1 ;;
+      *) echo "   Please enter Y or N." ;;
+    esac
+  done
+  menu_cancel
+}
+
 function do_load_menu() {
   action_check_new_version_menu &
   load_bitrix_vm_version
@@ -44,7 +64,7 @@ main_menu(){
     echo "          3) Configure Let\`s Encrypt certificate";
     echo "          4) Enable or Disable redirect HTTP to HTTPS";
     echo "          5) ${mesg_menu_emulate_bitrix_vm}";
-    echo "          6) Change PHP version";
+    echo "          6) Change PHP version for a site";
     echo "          7) Settings SMTP sites";
     echo "          8) Installing Extensions";
     echo "          9) Update server";
@@ -55,6 +75,7 @@ main_menu(){
       echo -e "\e[33m             ${update_menu_action}\e[0m";
     fi
     echo "          0) Exit";
+    echo "             Enter 0 at any prompt to cancel";
     echo -e "\n\n";
     echo -n "Enter command: "
     read comand
@@ -65,7 +86,7 @@ main_menu(){
      "2") add_site ;;
      "3") get_lets_encrypt_certificate ;;
      "4") enable_or_disable_redirect_http_to_https ;;
-     "5") action_emulate_bitrix_vm ;;
+     "5") clear; menu_action action_emulate_bitrix_vm ;;
      "6") change_php_version ;;
      "7") settings_smtp_sites ;;
      "8") menu_install_extensions ;;
@@ -124,24 +145,6 @@ sanitize_name() {
     printf "%s" "$sanitized"
 }
 
-# Function to check if a MySQL database exists
-db_exists() {
-    local db_name=$1
-    if ! $BS_MYSQL_CMD -e "USE ${db_name}" 2>/dev/null; then
-        return 1
-    fi
-    return 0
-}
-
-# Function to check if a MySQL user exists
-user_exists() {
-    local db_user=$1
-    if ! $BS_MYSQL_CMD -e "SELECT 1 FROM mysql.user WHERE user = '${db_user}'" 2>/dev/null | grep -q 1; then
-        return 1
-    fi
-    return 0
-}
-
 # Function to generate a random hash
 generate_random_hash() {
     local hash_length=8
@@ -150,6 +153,7 @@ generate_random_hash() {
 }
 
 add_site(){
+    local site_php_version
     clear;
     list_sites;
 
@@ -161,16 +165,19 @@ add_site(){
     path_site_from_links=$BS_PATH_DEFAULT_SITE
 
     ssl_lets_encrypt="N";
-    ssl_lets_encrypt_www="Y";
+    ssl_lets_encrypt_www=$BS_LETS_ENCRYPT_WWW
     ssl_lets_encrypt_email='';
-    redirect_to_https="N";
+    redirect_to_https=$BS_REDIRECT_TO_HTTPS
 
     echo -e "\n   Menu -> Add a site:\n";
     while [[ -z "$domain" ]]; do
-       read_by_def "   Enter site domain (example: example.com): " domain $domain;
+       read_by_def "   Enter site domain (example: example.com): " domain $domain || return
        if [ -z "$domain" ]; then
         echo "   Incorrect site domain! Please enter site domain";
-       elif [[ " ${ARR_ALL_DIR_SITES[*]} " =~ " $domain " ]]; then
+        elif ! valid_site_domain "$domain"; then
+        domain=''
+        echo "   Please enter a valid domain name."
+        elif site_name_taken "$domain"; then
         domain='';
         echo "   Domain already exists! Please enter another site domain";
        fi
@@ -179,25 +186,26 @@ add_site(){
     ssl_lets_encrypt_email=$(echo "admin@$domain" | "${dir_helpers}/perl/translate.pl")
 
     while true; do
-        read -r -p "   Enter site mode link or full: " mode
+        read -r -p "   Enter site mode link or full: " mode || return
         case $mode in
+            0) menu_cancel; return ;;
             link ) break;;
             full ) break;;
             * ) echo "   Incorrect site mode";;
         esac
     done
 
+    read_site_php_version site_php_version "$BS_DEFAULT_PHP_VERSION" || return
     case $mode in
       link )
-        read_by_def "   Enter path to links site (default: $path_site_from_links): " path_site_from_links $path_site_from_links;
-        export db_name=$(php -r '$settings = include "'$path_site_from_links'/bitrix/.settings.php"; echo $settings["connections"]["value"]["default"]["database"];')
+        read_by_def "   Enter path to links site (default: $path_site_from_links): " path_site_from_links $path_site_from_links || return
       ;;
       full )
           while true; do
             db_name=$(sanitize_name "db_$domain" "$BS_MAX_CHAR_DB_NAME")
             db_user=$(sanitize_name "usr_$domain" "$BS_MAX_CHAR_DB_USER")
 
-            if db_exists "$db_name" || user_exists "$db_user"; then
+            if site_database_in_use "$db_name" "$db_user"; then
                 printf "Warning: Database '%s' or User '%s' already exists. Generating unique names...\n" "$db_name" "$db_user" >&2
                 local unique_hash; unique_hash=$(generate_random_hash)
                 db_name=$(sanitize_name "db_$domain_$unique_hash" "$BS_MAX_CHAR_DB_NAME")
@@ -205,7 +213,7 @@ add_site(){
             fi
 
             # Ensure generated names are unique
-            while db_exists "$db_name" || user_exists "$db_user"; do
+            while site_database_in_use "$db_name" "$db_user"; do
                 printf "Error: Generated names '%s' or '%s' already exist. Regenerating...\n" "$db_name" "$db_user" >&2
                 unique_hash=$(generate_random_hash)
                 db_name=$(sanitize_name "db_$domain_$unique_hash" "$BS_MAX_CHAR_DB_NAME")
@@ -213,10 +221,10 @@ add_site(){
             done
 
             while true; do
-                read_by_def "   Enter database name: (default: $db_name): " db_name $db_name
+                read_by_def "   Enter database name: (default: $db_name): " db_name $db_name || return
                 db_name=$(sanitize_name "$db_name" "$BS_MAX_CHAR_DB_NAME")
 
-                if db_exists "$db_name"; then
+                if site_database_in_use "$db_name" ''; then
                     printf "Error: Database '%s' already exists.\n" "$db_name" >&2
                     unique_hash=$(generate_random_hash)
                     db_name=$(sanitize_name "db_$domain_$unique_hash" "$BS_MAX_CHAR_DB_NAME")
@@ -227,10 +235,10 @@ add_site(){
             done
 
             while true; do
-                read_by_def "   Enter database user: (default: $db_user): " db_user $db_user
+                read_by_def "   Enter database user: (default: $db_user): " db_user $db_user || return
                 db_user=$(sanitize_name "$db_user" "$BS_MAX_CHAR_DB_USER")
 
-                if user_exists "$db_user"; then
+                if site_database_in_use '' "$db_user"; then
                     printf "Error: User '%s' already exists.\n" "$db_user" >&2
                     unique_hash=$(generate_random_hash)
                     db_user=$(sanitize_name "usr_$domain_$unique_hash" "$BS_MAX_CHAR_DB_USER")
@@ -240,19 +248,19 @@ add_site(){
                 break
             done
 
-            read_by_def "   Enter database password: (default: $db_password): " db_password $db_password
+            IFS= read_by_def "   Enter database password: (default: $db_password): " db_password "$db_password" || return
             break
         done
       ;;
     esac
 
-    read_by_def "   Enter Y or N for setting SSL Let\`s Encrypt site (default: $ssl_lets_encrypt): " ssl_lets_encrypt $ssl_lets_encrypt;
+    read_by_def "   Enter Y or N for setting SSL Let\`s Encrypt site (default: $ssl_lets_encrypt): " ssl_lets_encrypt $ssl_lets_encrypt || return
     ssl_lets_encrypt="${ssl_lets_encrypt^^}"
 
     if [ $ssl_lets_encrypt == "Y" ]; then
-        read_by_def "   Enter Y or N to get a certificate for WWW (default: $ssl_lets_encrypt_www): " ssl_lets_encrypt_www $ssl_lets_encrypt_www;
-        read_by_def "   Enter email for SSL Let\`s Encrypt (default: $ssl_lets_encrypt_email): " ssl_lets_encrypt_email $ssl_lets_encrypt_email;
-        read_by_def "   Enter Y or N for redirect HTTP to HTTPS (default: $redirect_to_https): " redirect_to_https $redirect_to_https;
+        read_by_def "   Enter Y or N to get a certificate for WWW (default: $ssl_lets_encrypt_www): " ssl_lets_encrypt_www $ssl_lets_encrypt_www || return
+        read_by_def "   Enter email for SSL Let\`s Encrypt (default: $ssl_lets_encrypt_email): " ssl_lets_encrypt_email $ssl_lets_encrypt_email || return
+        read_by_def "   Enter Y or N for redirect HTTP to HTTPS (default: $redirect_to_https): " redirect_to_https $redirect_to_https || return
         redirect_to_https="${redirect_to_https^^}"
         ssl_lets_encrypt_www="${ssl_lets_encrypt_www^^}"
     fi
@@ -261,6 +269,7 @@ add_site(){
     echo -e "\n   Entered data:\n"
     echo "   Domain: $domain";
     echo "   Mode: $mode";
+    echo "   PHP version: $site_php_version"
 
     case $mode in
       link )
@@ -283,14 +292,9 @@ add_site(){
 
     echo -e "\n\n"
 
-    while true; do
-        read -r -p "   Do you really want to create a website? (Y/N): " answer
-        case $answer in
-            [Yy]* ) action_create_site; break;;
-            [Nn]* ) break;;
-            * ) echo "   Please enter Y or N.";;
-        esac
-    done
+    if confirm_menu_action "   Do you really want to create a website? (Y/N): "; then
+        action_create_site
+    fi
 }
 
 show_sites_dirs(){
@@ -307,13 +311,13 @@ get_lets_encrypt_certificate(){
     domain=''
     email='';
 
-    path_site="${BS_PATH_SITES}/${BS_DEFAULT_SITE_NAME}"
-    redirect_to_https="N";
-    is_www="Y";
+    path_site=$BS_PATH_DEFAULT_SITE
+    redirect_to_https=$BS_REDIRECT_TO_HTTPS
+    is_www=$BS_LETS_ENCRYPT_WWW
 
     echo -e "\n   Menu -> Configure Let\`s Encrypt certificate:\n";
     while [[ -z "$domain" ]]; do
-       read_by_def "   Enter site domain (example: example.com): " domain $domain;
+       read_by_def "   Enter site domain (example: example.com): " domain $domain || return
        if [ -z "$domain" ]; then
         echo "   Incorrect site domain! Please enter another site domain";
        fi
@@ -321,10 +325,10 @@ get_lets_encrypt_certificate(){
 
     email=$(echo "admin@$domain" | "${dir_helpers}/perl/translate.pl")
 
-    read_by_def "   Enter full path to site (default: $path_site): " path_site $path_site;
-    read_by_def "   Enter Y or N to get a certificate for WWW (default: $is_www): " is_www $is_www;
-    read_by_def "   Enter email (default: $email): " email $email;
-    read_by_def "   Enter Y or N for redirecting HTTP to HTTPS (default: $redirect_to_https): " redirect_to_https $redirect_to_https;
+    read_by_def "   Enter full path to site (default: $path_site): " path_site "$path_site" || return
+    read_by_def "   Enter Y or N to get a certificate for WWW (default: $is_www): " is_www $is_www || return
+    read_by_def "   Enter email (default: $email): " email $email || return
+    read_by_def "   Enter Y or N for redirecting HTTP to HTTPS (default: $redirect_to_https): " redirect_to_https $redirect_to_https || return
     redirect_to_https="${redirect_to_https^^}"
     is_www="${is_www^^}"
 
@@ -337,14 +341,9 @@ get_lets_encrypt_certificate(){
 
     echo -e "\n\n"
 
-    while true; do
-        read -r -p "   Do you really want to create a SSL Let\`s Encrypt certificate? (Y/N): " answer
-        case $answer in
-            [Yy]* ) action_get_lets_encrypt_certificate; break;;
-            [Nn]* ) break;;
-            * ) echo "   Please enter Y or N.";;
-        esac
-    done
+    if confirm_menu_action "   Do you really want to create a SSL Let\`s Encrypt certificate? (Y/N): "; then
+        menu_action action_get_lets_encrypt_certificate
+    fi
 }
 
 enable_or_disable_redirect_http_to_https(){
@@ -355,183 +354,109 @@ enable_or_disable_redirect_http_to_https(){
 
   echo -e "\n   Enable or Disable redirecting HTTP to HTTPS:\n";
 
-  read_by_def "   Enter site dir (default: $site): " site $site;
-
-  while [[ -z "$site" ]] || ! [[ " ${ARR_ALL_DIR_SITES[*]} " =~ " $site " ]]; do
-
-       if [ -z "$site" ]; then
-        echo "   Incorrect site dir! Please enter site dir";
-        read_by_def "   Enter site dir: " site $site;
-       elif ! [[ " ${ARR_ALL_DIR_SITES[*]} " =~ " $site " ]]; then
-        site='';
-        echo "   Domain does not exist! You can use exists domain";
-        read_by_def "   Enter site dir: " site $site;
-       fi
+  read_by_def "   Enter site dir (default: $site): " site "$site" || return
+  until site_directory_exists "$site"; do
+    echo "   Site dir does not exist. Choose a directory from the list."
+    read_by_def "   Enter site dir: " site "" || return
   done
 
   current_state='disabled';
   action='enable';
-
-  local index=0
-  while [[ -n "${ARR_ALL_DIR_SITES_DATA["${index}_dir"]}" ]]; do
-    if [[ "${ARR_ALL_DIR_SITES_DATA["${index}_dir"]}" == "$site" ]]; then
-      if [[ "${ARR_ALL_DIR_SITES_DATA[$index,is_https]}" == "Y" ]]; then
-        current_state='enabled';
-        action='disable';
-      fi
-      break;
-    fi
-    ((index++))
-  done
+  if [[ -f "$BS_PATH_SITES/$site/.htsecure" ]]; then
+    current_state='enabled'
+    action='disable'
+  fi
 
    echo "   Your site $site redirecting HTTP to HTTPS status: $current_state";
 
-   path_site="$BS_PATH_SITES/$site"
-
-  while true; do
-    read -r -p "   Do you really want to $action redirect HTTP to HTTPS? (Y/N): " answer
-    case $answer in
-      [Yy]* ) action_enable_or_disable_redirect_http_to_https; break;;
-      [Nn]* ) break;;
-      * ) echo "   Please enter Y or N.";;
-    esac
-  done
+  if confirm_menu_action "   Do you really want to $action redirect HTTP to HTTPS? (Y/N): "; then
+    menu_action action_enable_or_disable_redirect_http_to_https
+  fi
 }
 
 function update_menu(){
     clear;
 
     if [ -z "${BS_BRANCH_UPDATE_MENU}" ]; then
-      echo -e "Menu updates are unavailable for this Debian release and installed menu version.\n";
+      echo -e "Menu updates are unavailable for this OS release and installed menu version.\n";
       press_any_key_to_return_menu;
       return 0;
     fi
 
-    while true; do
-    read -r -p "   Do you really want to update menu? (Y/N): " answer
-    case $answer in
-      [Yy]* ) action_update_menu; break;;
-      [Nn]* ) break;;
-      * ) echo "   Please enter Y or N.";;
-    esac
-  done
+    if confirm_menu_action "   Do you really want to update menu? (Y/N): "; then
+        if action_update_menu; then exit 0; fi
+        press_any_key_to_return_menu
+    fi
 }
 
 function update_server(){
     clear;
 
-    while true; do
-    read -r -p "   Do you really want to update server? (Y/N): " answer
-    case $answer in
-      [Yy]* ) action_update_server; break;;
-      [Nn]* ) break;;
-      * ) echo "   Please enter Y or N.";;
-    esac
-  done
+    if confirm_menu_action "   Do you really want to update server? (Y/N): "; then
+        menu_action action_update_server
+    fi
 }
 
 function change_php_version() {
-    clear;
-    get_current_version_php
-    get_available_version_php
+     local site current_version new_version_php
+    clear
+    list_sites
+    read_by_def "   Enter site (default: $BS_DEFAULT_SITE_NAME): " site "$BS_DEFAULT_SITE_NAME" || return
+     if ! site_directory_exists "$site" ||
+        ! current_version=$(get_site_php_version "$site") || [[ -z "$current_version" ]]; then
+        echo "   The selected site does not have a PHP configuration."
+        press_any_key_to_return_menu
+        return 1
+    fi
+    read_site_php_version new_version_php "$current_version" || return
+    printf '\n   Site: %s. PHP: %s -> %s\n' "$site" "$current_version" "$new_version_php"
 
-    new_version_php=''
-    while [[ -z "$new_version_php" ]]; do
-       read_by_def "   Enter PHP version: (example: 8.2 or php8.2): " new_version_php $new_version_php;
-       if [ -z "$new_version_php" ]; then
-        echo "   Incorrect PHP version! Please enter PHP version";
-       fi
-    done
-
-    new_version_php="${new_version_php^^}"
-    new_version_php=$(echo "$new_version_php" | sed -e 's/PHP//')
-
-    echo -e "\n   Selected PHP version: $new_version_php\n"
-
-    while true; do
-      read -r -p "   Do you really want to change PHP version? (Y/N): " answer
-      case $answer in
-        [Yy]* ) action_change_php_version; break;;
-        [Nn]* ) break;;
-        * ) echo "   Please enter Y or N.";;
-      esac
-    done
+     if confirm_menu_action "   Do you really want to change PHP version for this site? (Y/N): "; then
+         menu_action action_change_php_version "$site" "$new_version_php"
+     fi
 }
 
 function settings_smtp_sites() {
     clear;
     list_sites;
 
-    site=$BS_DEFAULT_SITE_NAME;
-    email_from="";
-    host="";
-    port="465";
-    is_auth="Y";
-    login="";
-    password="";
-    authentication_method="auto";
-    enable_TLS="Y";
+    smtp_defaults
 
     echo -e "\n   Menu -> Settings SMTP sites:\n";
 
-    read_by_def "   Enter site dir (default: $site): " site $site;
-
-    while [[ -z "$site" ]] || ! [[ " ${ARR_ALL_DIR_SITES[*]} " =~ " $site " ]]; do
-       if [ -z "$site" ]; then
-        echo "   Incorrect site dir! Please enter site dir";
-        read_by_def "   Enter site dir: " site $site;
-       elif ! [[ " ${ARR_ALL_DIR_SITES[*]} " =~ " $site " ]]; then
-        site='';
-        echo "   Site dir does not exist! You can use exists site dir";
-        read_by_def "   Enter site dir: " site $site;
-       fi
+    read_by_def "   Enter site dir (default: $site): " site "$site" || return
+    until site_directory_exists "$site"; do
+      echo "   Site dir does not exist. Choose a directory from the list."
+      read_by_def "   Enter site dir: " site "" || return
     done
 
-    if [[ $site == "$BS_DEFAULT_SITE_NAME" ]]; then
-      site="default"
-    fi
+    site=$(apache_site_name "$site")
 
-    pb=$(realpath "$dir/${BS_PATH_ANSIBLE_PLAYBOOKS}/${BS_ANSIBLE_PB_SETTINGS_SMTP_SITES}")
-    res=$(ansible-playbook "${pb}" $BS_ANSIBLE_RUN_PLAYBOOKS_PARAMS \
-      -e "print_account=Y \
-      account_name=${site} \
-      smtp_file_sites_config=${BS_SMTP_FILE_SITES_CONFIG} \
-      smtp_file_user_config=${BS_SMTP_FILE_USER_CONFIG} \
-      smtp_file_group_user_config=${BS_SMTP_FILE_GROUP_USER_CONFIG} \
-      smtp_file_permissions_config=${BS_SMTP_FILE_PERMISSIONS_CONFIG} \
-      smtp_file_user_log=${BS_SMTP_FILE_USER_LOG} \
-      smtp_file_group_user_log=${BS_SMTP_FILE_GROUP_USER_LOG} \
-      smtp_path_wrapp_script_sh=${BS_SMTP_PATH_WRAPP_SCRIPT_SH}")
-
-    res=$(echo "$res" | grep -oP '(?<=start_parse).*?(?=end_parse)' | sed 's/\\n/\n/g')
-
-    trim_for_test="${res//[[:space:]]}"
-
-    action="create"
-    if [ -z "$trim_for_test" ]; then
-      echo -e "\e[1;34m\n   The ${site} account was not found. Creating a new account:\n\e[0m"
-      else
-      action="update"
+    action=create
+    if res=$(smtp_account_settings "$site") && [[ -n ${res//[[:space:]]} ]]; then
+      action=update
       echo -e "\e[33m\n   The ${site} account has been found. Here are his settings:\n\e[0m"
-      echo -e "     $res\n"
+      printf '%s\n\n' "$res"
+    else
+      echo -e "\e[1;34m\n   The ${site} account was not found. Creating a new account:\n\e[0m"
     fi
 
-    read_by_def "   Enter From email address (example: test@example.com): " email_from $email_from;
-    read_by_def "   Enter server address or DNS (127.0.0.1): " host $host;
-    read_by_def "   Enter server port (default: ${port}): " port $port;
+    read_by_def "   Enter From email address (example: test@example.com): " email_from $email_from || return
+    read_by_def "   Enter server address or DNS (127.0.0.1): " host $host || return
+    read_by_def "   Enter server port (default: ${port}): " port $port || return
 
-    read_by_def "   Enter Y or N for to use SMTP authentication on ${host}:${port} (default: $is_auth): " is_auth $is_auth;
+    read_by_def "   Enter Y or N for to use SMTP authentication on ${host}:${port} (default: $is_auth): " is_auth $is_auth || return
     is_auth="${is_auth^^}"
 
     if [[ $is_auth == "Y" ]]; then
       login="${email_from}"
-      read_by_def "   Enter login (default: $login): " login $login;
-      read_by_def "   Enter password: " password $password;
+      read_by_def "   Enter login (default: $login): " login $login || return
+      IFS= read_by_def "   Enter password: " password "$password" || return
       echo -e "\e[1;34m\n   Available methods are plain,scram-sha-1,cram-md5,gssapi,external,digest-md5,login,ntlm\n\e[0m"
-      read_by_def "   Enter SMTP authentication method (default: $authentication_method): " authentication_method $authentication_method;
+      read_by_def "   Enter SMTP authentication method (default: $authentication_method): " authentication_method $authentication_method || return
     fi
 
-    read_by_def "   Enter Y or N to enable TLS for ${host}:${port} (default: $enable_TLS): " enable_TLS $enable_TLS;
+    read_by_def "   Enter Y or N to enable TLS for ${host}:${port} (default: $enable_TLS): " enable_TLS $enable_TLS || return
     enable_TLS="${enable_TLS^^}"
 
     echo -e "\n   Entered data:\n"
@@ -551,87 +476,63 @@ function settings_smtp_sites() {
 
     echo -e "\n\n"
 
-    while true; do
-        read -r -p "   Do you really want to ${action} a SMTP account? (Y/N): " answer
-        case $answer in
-            [Yy]* ) action_settings_smtp_sites; break;;
-            [Nn]* ) break;;
-            * ) echo "   Please enter Y or N.";;
-        esac
-    done
+    if confirm_menu_action "   Do you really want to ${action} a SMTP account? (Y/N): "; then
+        menu_action action_settings_smtp_sites
+    fi
 }
 
 function reboot_server() {
   clear
-  while true; do
-    read -r -p $'   Do you really want to\e[33m RESTART \e[0mserver? (Y/N): ' answer
-    case $answer in
-        [Yy]* ) reboot; break;;
-        [Nn]* ) break;;
-        * ) echo "   Please enter Y or N.";;
-    esac
-  done
+  if confirm_menu_action $'   Do you really want to\e[33m RESTART \e[0mserver? (Y/N): '; then
+    action_reboot_server
+  fi
 }
 
 function power_off_server() {
   clear
-  while true; do
-    read -r -p $'   Do you really want to\e[33m SHUT DOWN \e[0mserver? (Y/N): ' answer
-    case $answer in
-        [Yy]* ) poweroff; break;;
-        [Nn]* ) break;;
-        * ) echo "   Please enter Y or N.";;
-    esac
-  done
+  if confirm_menu_action $'   Do you really want to\e[33m SHUT DOWN \e[0mserver? (Y/N): '; then
+    action_power_off_server
+  fi
 }
 
 function install_netdata() {
+  local action_color
   clear
 
   is_install_netdata=$(which netdata);
   action="INSTALL"
-  if [ ! -z "$is_install_netdata" ]; then
+  if [[ -n "$is_install_netdata" || -f $BS_NETDATA_REMOVAL_MARKER ]]; then
       action="DELETE"
   fi
 
-  action_color="\e[33m ${action} \e[0m"
-
-  while true; do
-    read -r -p "   Do you really want to$(echo -e "${action_color}")Netdata? (Y/N): " answer
-    case $answer in
-      [Yy]* ) action_install_or_delete_netdata; break;;
-      [Nn]* ) break;;
-      * ) echo "   Please enter Y or N.";;
-    esac
-  done
+  action_color=$'\e[33m '"$action"$' \e[0m'
+  if confirm_menu_action "   Do you really want to${action_color}Netdata? (Y/N): "; then
+    menu_action action_install_or_delete_netdata
+  fi
 }
 
 function install_sphinx() {
+  local action_color
   clear
 
   action="INSTALL"
-  if dpkg-query -W -f='${Status}' sphinxsearch 2>/dev/null | grep -q "ok installed"; then
+  if dpkg-query -W -f='${Status}' -- "$BS_SPHINX_PACKAGE_NAME" 2>/dev/null | grep -q "ok installed"; then
       action="DELETE"
   fi
 
-  action_color="\e[33m ${action} \e[0m"
-
-  while true; do
-    read -r -p "   Do you really want to$(echo -e "${action_color}")Sphinx? (Y/N): " answer
-    case $answer in
-      [Yy]* ) action_install_or_delete_sphinx; break;;
-      [Nn]* ) break;;
-      * ) echo "   Please enter Y or N.";;
-    esac
-  done
+  action_color=$'\e[33m '"$action"$' \e[0m'
+  if confirm_menu_action "   Do you really want to${action_color}Sphinx? (Y/N): "; then
+    menu_action action_install_or_delete_sphinx
+  fi
 }
 
 function install_file_conversion_server() {
+  local action_color
   clear
   domain='';
-  full_path_site="${BS_PATH_SITES}/${BS_DEFAULT_SITE_NAME}";
+  full_path_site=$BS_PATH_DEFAULT_SITE
   action="INSTALL";
-  if dpkg -l | grep -q rabbitmq-server; then
+  if [[ -f $BS_TRANSFORMER_STATE_FILE || -f $BS_TRANSFORMER_SERVICE_FILE ]]; then
       action="DELETE"
   fi
 
@@ -640,13 +541,13 @@ function install_file_conversion_server() {
     echo -e "\n";
 
     while [[ -z "$domain" ]]; do
-       read_by_def "   Enter site domain (example: example.com): " domain $domain;
+       read_by_def "   Enter site domain (example: example.com): " domain $domain || return
        if [ -z "$domain" ]; then
         echo "   Incorrect site domain! Please enter another site domain";
        fi
     done
 
-    read_by_def "   Enter full path to site (default: $full_path_site): " full_path_site $full_path_site;
+    read_by_def "   Enter full path to site (default: $full_path_site): " full_path_site "$full_path_site" || return
 
     echo -e "\n   Entered data:\n"
     echo "   Domain: $domain";
@@ -654,16 +555,10 @@ function install_file_conversion_server() {
     echo -e "\n";
   fi
 
-  action_color="\e[33m ${action} \e[0m"
-
-  while true; do
-    read -r -p "   Do you really want to$(echo -e "${action_color}")File Conversion Server (transformer)? (Y/N): " answer
-    case $answer in
-      [Yy]* ) action_install_or_delete_file_conversion_server; break;;
-      [Nn]* ) break;;
-      * ) echo "   Please enter Y or N.";;
-    esac
-  done
+  action_color=$'\e[33m '"$action"$' \e[0m'
+  if confirm_menu_action "   Do you really want to${action_color}File Conversion Server (transformer)? (Y/N): "; then
+    menu_action action_install_or_delete_file_conversion_server
+  fi
 }
 
 function delete_site() {
@@ -672,33 +567,20 @@ function delete_site() {
     echo -e "\n   Menu ->\e[33m Delete site:\e[0m\n";
 
     site=''
-    db_name=''
-    db_user=''
-
-    read_by_def "   Enter site dir: " site $site;
-    while [[ -z "$site" ]] || ! [[ " ${ARR_ALL_DIR_SITES[*]} " =~ " $site " ]]; do
-            echo "   Incorrect site dir! Please enter site dir";
-            read_by_def "   Enter site dir: " site $site;
+    read_by_def "   Enter site dir: " site "" || return
+    until site_directory_exists "$site"; do
+        echo "   Site dir does not exist. Choose a directory from the list."
+        read_by_def "   Enter site dir: " site "" || return
     done
 
-    full_path_site="${BS_PATH_SITES}/${site}"
-    bx_path_site="${full_path_site}/bitrix"
-
-    type="full";
-    if [ -L "$bx_path_site" ]; then
-      type="link";
+    if ! load_site_deletion_details; then
+        press_any_key_to_return_menu
+        return 1
     fi
 
     echo -e "\n  \e[33m You entered ${type^^} site:\e[0m";
 
     if [[ "$type" == "full" ]]; then
-
-        output=$(php "$dir_helpers/php/get_database_data.php" "$bx_path_site")
-
-        IFS=$'\n' read -r -d '' -a results <<< "$output"
-
-        db_name="${results[0]}"
-        db_user="${results[1]}"
 
         echo -e "\n  \e[33m The site directory (${full_path_site}) will be permanently deleted!!!\e[0m";
         echo -e "\n  \e[33m The database (${db_name}) and the user database (${db_user}) will be permanently deleted!!!\e[0m";
@@ -717,22 +599,13 @@ function delete_site() {
       read -r -p "  If you really want to$(echo -e "${action_color}"), enter the code: ${code_rand} or enter 0 to exit " answer
       case $answer in
         $code_rand ) break;;
-        0 ) return 0 ;;
+        0 ) menu_cancel; return ;;
       esac
     done
 
     echo -e "\n";
 
-    if [[ "$site" == "$BS_DEFAULT_SITE_NAME" ]]; then
-        site="default";
+    if confirm_menu_action "   Do you really want to delete site? (Y/N): "; then
+        menu_action action_delete_site "$type" "$db_name" "$db_user"
     fi
-
-    while true; do
-      read -r -p "   Do you really want to delete site? (Y/N): " answer
-      case $answer in
-        [Yy]* ) action_delete_site; break;;
-        [Nn]* ) break;;
-        * ) echo "   Please enter Y or N.";;
-      esac
-    done
 }

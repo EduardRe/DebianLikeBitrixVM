@@ -1,18 +1,17 @@
 [Unit]
 Description=Transformer worker daemon
-After=network.target
-After=rabbitmq-server.service mysqld.service
+After=network.target {{ service_transformer_rabbitmq_name }}.service {{ service_mariadb_name }}.service
 
 [Service]
-Type=forking
-RuntimeDirectory=transformer
-RuntimeDirectoryMode=0775
-ExecStart=/bin/bash /usr/local/bin/transformer-workerd start
-ExecStop=/bin/bash /usr/local/bin/transformer-workerd stop
+Type=exec
+RuntimeDirectory={{ transformer_runtime_directory | basename }}
+RuntimeDirectoryMode={{ system_directory_mode }}
+ExecStart="{{ transformer_php_command }}" -f "{{ full_path_site | regex_replace('/+$', '') }}{{ transformer_worker_path_after_document_root }}" {{ transformer_worker_children }}
 WorkingDirectory={{ full_path_site }}
-PrivateTmp=false
-User={{ bx_transformer_bx_ansible_owner }}
-Group={{ bx_transformer_bx_ansible_group }}
+User={{ user_server_sites }}
+Group={{ group_user_server_sites }}
+StandardOutput=append:{{ transformer_log_directory }}/workerd.log
+StandardError=inherit
 KillSignal=SIGUSR1
 TimeoutStopSec=60
 KillMode=control-group

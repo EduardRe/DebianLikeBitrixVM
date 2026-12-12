@@ -1,0 +1,33 @@
+{%- set current = namespace(matches=false) -%}
+{%- for line in (msmtprc_content.content | b64decode).splitlines(true) -%}
+    {%- set stripped = line | trim -%}
+    {%- if stripped.startswith('# smtp auto managed account ') -%}
+        {%- set current.matches = stripped == smtp_account_marker -%}
+    {%- elif stripped == 'defaults' or
+             (stripped is match('^account[ \t]+') and stripped.split()[1].split(':')[0].strip('"') != account_name) -%}
+        {%- set current.matches = false -%}
+    {%- elif current.matches and stripped and not stripped.startswith('#') -%}
+        {%- set line = '# ' ~ line -%}
+    {%- endif -%}
+    {{- line -}}
+{%- endfor -%}
+{{- '\n' -}}
+{{ smtp_account_marker }}
+account {{ account_name }}
+logfile {{ log_path }}
+timeout {{ smtp_timeout }}
+host {{ smtp_host }}
+port {{ smtp_port }}
+from {{ email_from }}
+aliases /etc/aliases
+keepbcc off
+{% if is_auth == 'Y' %}
+auth {{ 'on' if authentication_method == 'auto' else authentication_method }}
+user "{{ login }}"
+password "{{ password }}"
+{% else %}
+auth off
+{% endif %}
+tls {{ 'on' if enable_TLS == 'Y' else 'off' }}
+tls_certcheck off
+tls_starttls off

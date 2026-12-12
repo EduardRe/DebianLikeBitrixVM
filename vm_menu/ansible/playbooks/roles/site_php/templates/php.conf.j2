@@ -1,0 +1,8 @@
+# PHP_VERSION={{ site_php_version }}
+<FilesMatch "(?i)[.]php$">
+    SetHandler "proxy:unix:{{ path_php_fpm_sockets }}/php{{ site_php_version }}-fpm.sock|fcgi://localhost/"
+    ProxyFCGISetEnvIf "true" PHP_ADMIN_VALUE "sendmail_path={{ smtp_path_wrapp_script_sh }} {{ domain }}"
+</FilesMatch>
+<FilesMatch "(?i)[.](phtml|phar|phps|php[0-9]+)$">
+    Require all denied
+</FilesMatch>

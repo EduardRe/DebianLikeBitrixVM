@@ -1,0 +1,20 @@
+# Bitrix marks file caching as enabled in each site's document root.
+map "$cookie_PHPSESSID$cookie_BITRIX_SM_NCC$http_authorization$http_bx_action_type$http_bx_ajax" $bitrix_public_request {
+    default 0;
+    "" 1;
+}
+
+# Keep query strings in cache filenames, without accepting path separators.
+map $args $bitrix_cacheable_query {
+    default 0;
+    "" 1;
+    ~^[A-Za-z0-9%_+&=.,~:-]+$ 1;
+}
+
+# Never use an empty try_files argument: nginx then serves the request URI as a
+# static file, so logged-in visitors download PHP source.
+map "$request_method:$bitrix_public_request:$bitrix_cacheable_query:$uri" $bitrix_cache_candidate {
+    default "/bitrix/html_pages/.nginx-skip";
+    ~^GET:1:1:(?<bitrix_cache_dir>.*)/$ "/bitrix/html_pages${bitrix_cache_dir}/index@${args}.html";
+    ~^GET:1:1:(?<bitrix_cache_php>.+)\.php$ "/bitrix/html_pages${bitrix_cache_php}@${args}.html";
+}

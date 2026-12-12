@@ -1,0 +1,48 @@
+client_max_body_size {{ nginx_client_max_body_size }};
+proxy_read_timeout {{ nginx_proxy_timeout }}s;
+
+location ^~ /.well-known/acme-challenge/ {
+    default_type text/plain;
+    try_files $uri =404;
+}
+
+# Hide VCS and secrets. Public Bitrix paths such as .default stay available.
+location ~ /\.(git|svn|hg|env|ssh) {
+    return 404;
+}
+
+location ~ /\.ht(access|passwd|secure)?$ {
+    return 404;
+}
+
+location ^~ /bitrix/html_pages/ {
+    return 404;
+}
+
+# PHP X-Accel-Redirect (Disk fast download and the site checker).
+location ^~ /bitrix/tmp/ {
+    internal;
+}
+
+location / {
+    # Apache must not be reached via error_page: nginx then ignores
+    # X-Accel-Redirect. Cache-on uses 418 only to enter try_files.
+    error_page 418 = @bitrix_composite;
+    if (-f "$document_root/bitrix/html_pages/.enabled") {
+        return 418;
+    }
+    try_files /bitrix/html_pages/.nginx-skip @bitrix_apache;
+}
+
+location @bitrix_composite {
+    try_files $bitrix_cache_candidate @bitrix_apache;
+    add_header X-Bitrix-Composite "Nginx (file)";
+    expires -1y;
+}
+
+location @bitrix_apache {
+    proxy_pass http://{{ local_service_host }}:{{ apache_backend_port }};
+}
+
+include {{ nginx_include_dir }}/push-sub.inc;
+include {{ nginx_include_dir }}/webp.inc;

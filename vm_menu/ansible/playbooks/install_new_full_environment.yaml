@@ -1,370 +1,51 @@
 ---
-- name: Installing of a new full environment
+- name: Install DebianLikeBitrixVM
   hosts: localhost
   connection: local
-  become: yes
-  gather_facts: yes
+  become: true
+  gather_facts: true
+
   vars:
-    - bx_temporary_files_directory: "{{ path_sites }}/tmp/{{ db_name }}/"
+    domain: "{{ default_site_domain }}"
+    document_root: "{{ default_full_path_site }}"
+    db_name: "{{ default_db_name }}"
+    db_user: "{{ default_db_user }}"
+    bx_temporary_files_directory: "{{ path_sites }}/tmp/{{ db_name }}/"
+
   tasks:
-    - include_tasks: "tasks/add_cron_agents.yaml"
+    - name: Refuse installation on other systems
+      ansible.builtin.assert:
+        that:
+          - >-
+            (ansible_facts.distribution == 'Debian' and ansible_facts.distribution_major_version == '13'
+            and ansible_facts.distribution_release == 'trixie') or
+            (ansible_facts.distribution == 'Ubuntu' and ansible_facts.distribution_version == '26.04'
+            and ansible_facts.distribution_release == 'resolute')
+        fail_msg: The full installer requires Debian 13 (trixie) or Ubuntu 26.04 (resolute).
+
+    - name: Install and configure the base services
+      ansible.builtin.import_tasks: tasks/install_environment_services.yml
+
+    # usermod cannot change the home directory while PHP-FPM workers use the account.
+    - name: Make the site user a regular login account before starting PHP-FPM
+      ansible.builtin.import_tasks: tasks/install_environment_site_user.yml
+
+    - name: Configure PHP for the first site
+      ansible.builtin.include_role:
+        name: site_php
+
+    - name: Set up SMTP for the first site and future sites
+      ansible.builtin.include_role:
+        name: settings_smtp_sites
       vars:
-        - path_file_run_cron: "{{ document_root }}{{ bx_cron_agents_path_file_after_document_root }}"
-        - user_site: "{{ user_server_sites }}"
-        - group_user_site: "{{ group_user_server_sites }}"
-        - logs_path_dir: "{{ bx_cron_logs_path_dir }}"
-        - logs_path_file: "{{ bx_cron_logs_path_file }}"
+        is_new_install_env: 'Y'
 
-    - name: Creating directory from bitrix temporary files
-      file:
-        state: directory
-        path: "{{ bx_temporary_files_directory }}"
-        owner: "{{ user_server_sites }}"
-        group: "{{ group_user_server_sites }}"
-        mode: "{{ permissions_sites_dirs }}"
-        recurse: yes
+    - name: Install the local Bitrix Push service
+      ansible.builtin.include_role:
+        name: bitrix_push
 
-    - name: Setting timezone to UTC
-      command:
-        cmd: timedatectl set-timezone UTC
+    - name: Set up the first site
+      ansible.builtin.import_tasks: tasks/install_environment_site.yml
 
-    - name: Restarting MySQL service
-      service:
-        name: mariadb
-        state: restarted
-      ignore_errors: yes
-
-    - name: Creating array for deleting files
-      set_fact:
-        dell_files: "{{ delete_files.split(',') }}"
-      no_log: true
-
-    - name: Deleting files
-      file:
-        path: "{{ item }}"
-        state: absent
-      loop: "{{ dell_files }}"
-
-    - name: Creating array with urls
-      set_fact:
-        urls: "{{ download_bitrix_install_files_new_site.split(',') }}"
-      no_log: true
-
-    - name: Downloading Bitrix scripts
-      get_url:
-        url: "{{ item }}"
-        dest: "{{ document_root }}"
-        owner: "{{ user_server_sites }}"
-        group: "{{ group_user_server_sites }}"
-        mode: "{{ permissions_sites_files }}"
-        timeout: "{{ timeout_download_bitrix_install_files_new_site }}"
-      ignore_errors: yes
-      with_items: "{{ urls }}"
-
-    - name: Creating of downloaded file names array
-      set_fact:
-        file_names_download: "{{ urls | map('basename') | list }}"
-      no_log: true
-
-    - name: Generating index.html using links of downloaded files
-      template:
-        dest: "{{ document_root }}/index.html"
-        src: "roles/create_site/templates/site_full_tpl/index.j2"
-        owner: "{{ user_server_sites }}"
-        group: "{{ group_user_server_sites }}"
-        mode: "{{ permissions_sites_files }}"
-      no_log: true
-
-    - name: Creating directory bitrix/php_interface
-      file:
-        state: directory
-        path: "{{ document_root }}/bitrix/php_interface"
-        owner: "{{ user_server_sites }}"
-        group: "{{ group_user_server_sites }}"
-        mode: "{{ permissions_sites_dirs }}"
-
-    - name: Generating dbconn.php file
-      template:
-        dest: "{{ document_root }}/bitrix/php_interface/dbconn.php"
-        src: "roles/create_site/templates/site_full_tpl/dbconn.j2"
-        owner: "{{ user_server_sites }}"
-        group: "{{ group_user_server_sites }}"
-        mode: "{{ permissions_sites_files }}"
-
-    - name: Generating after_connect_d7.php file
-      template:
-        dest: "{{ document_root }}/bitrix/php_interface/after_connect_d7.php"
-        src: "roles/create_site/templates/site_full_tpl/after_connect_d7.j2"
-        owner: "{{ user_server_sites }}"
-        group: "{{ group_user_server_sites }}"
-        mode: "{{ permissions_sites_files }}"
-
-    - name: Generate crypto key
-      set_fact:
-        crypto_key: "{{ lookup('password', '/dev/null chars=ascii_lowercase,digits length=32') }}"
-
-    - name: Read push-server config file
-      slurp:
-        src: "{{ push_server_config }}"
-      register: push_config_content
-
-    - name: Extract SECURITY_KEY and set push_key variable
-      set_fact:
-        push_key: "{{ push_config_content['content'] | b64decode | regex_search('SECURITY_KEY=\"([^\"]+)\"', '\\1') | first }}"
-
-    - name: Generating .settings.php file
-      template:
-        dest: "{{ document_root }}/bitrix/.settings.php"
-        src: "roles/create_site/templates/site_full_tpl/.settings.j2"
-        owner: "{{ user_server_sites }}"
-        group: "{{ group_user_server_sites }}"
-        mode: "{{ permissions_sites_files }}"
-
-    ############## SITE FILES ##############
-    - name: Adding .htaccess file
-      copy:
-        src: "roles/create_site/files/site_files/.htaccess"
-        dest: "{{ document_root }}"
-        owner: "{{ user_server_sites }}"
-        group: "{{ group_user_server_sites }}"
-        mode: "{{ permissions_sites_files }}"
-
-    ############## NGINX ##############
-    - name: Add nginx modules repo key
-      get_url:
-        url: https://yogsottot.github.io/ppa/yogsottot.asc
-        dest: /etc/apt/keyrings/yogsottot.asc
-        mode: "0644"
-        owner: root
-        group: root
-
-    - name: Add nginx modules repo.
-      apt_repository:
-        repo: "deb [arch=amd64 signed-by=/etc/apt/keyrings/yogsottot.asc] https://yogsottot.github.io/ppa/debian {{ ansible_distribution_release }} main"
-        state: present
-
-    - name: Update apt caches after repo is added.
-      apt:
-        name:
-          - libnginx-mod-http-zip
-          - libnginx-mod-http-zstd
-
-    - name: Copying nginx_files directory to /etc/{{ service_nginx_name }}
-      copy:
-        src: "roles/create_site/files/nginx_files/"
-        dest: "/etc/{{ service_nginx_name }}/"
-
-    - name: Insert include line into http section of nginx.conf
-      blockinfile:
-        path: "/etc/{{ service_nginx_name }}/nginx.conf"
-        marker: "# {mark} ANSIBLE MANAGED BLOCK"
-        block: |
-         include custom_conf.d/section_http/*.conf;
-        insertafter: "^http\\s*{"
-
-    - name: Adding Nginx configuration file
-      template:
-        dest: "{{ path_nginx_sites_conf }}/default.conf"
-        src: "roles/create_site/templates/nginx_conf/default.j2"
-
-    - name: Creating symbol link (site_enable) for Nginx configuration file
-      file:
-        src: "{{ path_nginx_sites_conf }}/default.conf"
-        dest: "{{ path_nginx_sites_enabled }}/default.conf"
-        state: link
-
-    - name: Adding server block to rtc.conf
-      blockinfile:
-        path: "/etc/{{ service_nginx_name }}/sites-available/rtc.conf"
-        block: |
-         server {
-             listen 8893;
-             listen 8894 default_server ssl;
-             server_name _;
-
-             access_log off;
-             add_header Access-Control-Allow-Origin *;
-
-             # ssl settings
-             include ssl_conf/ssl_default.conf;
-
-             # Include error handlers
-             include conf.d/errors.conf;
-
-             # Include im subscrider handlers
-             include conf.d/im_subscrider.conf;
-
-             location /         { deny all; }
-         }
-        insertafter: EOF
-
-# Fix bug, dont start NGINX after reboot system
-
-    - name: Creating directory for override.conf
-      file:
-        path: "/etc/systemd/system/{{ service_nginx_name }}.service.d"
-        state: directory
-        mode: '0755'
-
-    - name: Create and write to override.conf
-      copy:
-        dest: "/etc/systemd/system/{{ service_nginx_name }}.service.d/override.conf"
-        content: |
-         [Unit]
-         Requires=apache2.service
-         After=network-online.target remote-fs.target nss-lookup.target apache2.service
-         Wants=network-online.target apache2.service
-
-         [Service]
-         StartLimitBurst=50
-         StartLimitIntervalSec=500
-         RestartSec=1s
-         Restart=on-failure
-        mode: '0644'
-
-    - name: Reload systemd to apply changes
-      command: systemctl daemon-reload
-
-# END fix bug, dont start NGINX after reboot system
-
-    - name: Restarting Nginx
-      systemd:
-        name: "{{ service_nginx_name }}"
-        state: restarted
-
-
-    ############## APACHE ##############
-    - name: Adding Apache configuration file
-      template:
-        dest: "{{ path_apache_sites_conf }}/default.conf"
-        src: "roles/create_site/templates/apache_conf/default.j2"
-
-    - name: Creating symbol link (site_enable) for Apache configuration file
-      file:
-        src: "{{ path_apache_sites_conf }}/default.conf"
-        dest: "{{ path_apache_sites_enabled }}/default.conf"
-        state: link
-
-    - name: Restarting Apache
-      systemd:
-        name: "{{ service_apache_name }}"
-        state: restarted
-
-    ############## Show IP address ##############
-    - name: Creating script
-      copy:
-        dest: /usr/local/bin/display-ip.sh
-        content: |
-          #!/bin/bash
-          source /root/vm_menu/bash_scripts/utils.sh
-          get_ip_current_server
-          echo -e "\n\n          ${CURRENT_SERVER_IP}\ndebian login:" > /dev/tty1
-
-        mode: '0755'
-
-    - name: Creating systemd service for IP showing
-      copy:
-        dest: /etc/systemd/system/display-ip@.service
-        content: |
-         [Unit]
-         Description=Show IP address on tty%I
-         After=network-online.target multi-user.target
-         Wants=network-online.target multi-user.target
-
-         [Service]
-         ExecStart=/usr/local/bin/display-ip.sh
-         StandardOutput=tty
-         TTYPath=/dev/tty%I
-         Type=simple
-
-         [Install]
-         WantedBy=getty.target
-        mode: '0644'
-
-    - name: Create directory for getty@.service override
-      file:
-        path: /etc/systemd/system/getty@tty1.service.d
-        state: directory
-        mode: '0755'
-
-    - name: Override getty@.service to use display-ip.sh
-      copy:
-        dest: /etc/systemd/system/getty@tty1.service.d/override.conf
-        content: |
-         [Service]
-         ExecStartPost=/usr/local/bin/display-ip.sh
-        mode: '0644'
-
-    - name: Reload systemd daemon
-      command: systemctl daemon-reload
-
-    - name: Restart getty@tty1.service
-      systemd:
-        name: getty@tty1
-        state: restarted
-
-# Change site user for connection SSH
-    - name: Installing of python3-passlib
-      apt:
-        name: python3-passlib
-        state: present
-
-    - name: Creating home directory for user {{ user_server_sites }}
-      file:
-        path: "/home/{{ user_server_sites }}"
-        state: directory
-        owner: "{{ user_server_sites }}"
-        group: "{{ group_user_server_sites }}"
-        mode: '0755'
-
-    - name: Creating directory .ssh
-      file:
-        path: "/home/{{ user_server_sites }}/.ssh"
-        state: directory
-        owner: "{{ user_server_sites }}"
-        group: "{{ group_user_server_sites }}"
-        mode: '0700'
-
-    - name: Generating SSH key
-      command: ssh-keygen -t rsa -b 2048 -f "/home/{{ user_server_sites }}/.ssh/id_rsa" -N ''
-      args:
-        creates: "/home/{{ user_server_sites }}/.ssh/id_rsa"
-
-    - name: Copying public key in authorized_keys
-      copy:
-        src: "/home/{{ user_server_sites }}/.ssh/id_rsa.pub"
-        dest: "/home/{{ user_server_sites }}/.ssh/authorized_keys"
-        owner: "{{ user_server_sites }}"
-        group: "{{ group_user_server_sites }}"
-        mode: '0600'
-
-    - name: Change the rights to the directory
-      file:
-        path: "/home/{{ user_server_sites }}"
-        owner: "{{ user_server_sites }}"
-        group: "{{ group_user_server_sites }}"
-        recurse: yes
-
-    - name: Change user {{ user_server_sites }} for connecting SSH
-      lineinfile:
-        path: /etc/passwd
-        regexp: "^{{ user_server_sites }}:"
-        line: "{{ user_server_sites }}:x:33:33:{{ group_user_server_sites }}:{{ path_sites }}:/bin/bash"
-        state: present
-
-    - name: Setting password from user {{ user_server_sites }}
-      user:
-        name: "{{ user_server_sites }}"
-        password: "{{ site_user_password | password_hash('sha512', 'passlib') }}"
-
-    - name: Link creating
-      file:
-        src: "/home/{{ user_server_sites }}/.ssh"
-        dest: "{{ path_sites }}/.ssh"
-        state: link
-
-    - include_tasks: "tasks/change_owner_and_group_symbolic_links.yaml"
-      vars:
-        path_links:
-          - ".ssh"
-        full_path: "{{ path_sites }}"
+    - name: Configure the web servers
+      ansible.builtin.import_tasks: tasks/install_environment_web.yml

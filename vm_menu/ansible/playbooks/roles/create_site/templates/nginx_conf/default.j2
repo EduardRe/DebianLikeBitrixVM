@@ -9,9 +9,9 @@ server {
     include custom_conf.d/section_listen_http/*.conf;
     include custom_conf.d/section_listen_http_and_https/*.conf;
 
-    proxy_set_header	Host             $host:80;
+    proxy_set_header	Host             $http_host;
     proxy_set_header	X-Real-IP        $remote_addr;
-    proxy_set_header	X-Forwarded-For  $proxy_add_x_forwarded_for;
+    proxy_set_header	X-Forwarded-For  $remote_addr;
     set $is_global_cache  1;
 
     proxy_redirect ~^(http://[^:]+):\d+(/.+)$ $1$2;
@@ -26,15 +26,16 @@ server {
     if (-f {{ document_root }}/.htsecure) { rewrite ^(.*)$ https://$host$1 permanent; }
 
     # site personal settings
-    include custom_conf.d/site_settings/default/*.conf;
+    include custom_conf.d/site_settings/{{ domain }}/*.conf;
 
     # Include parameters common to all websites
-    include conf.d/bitrix.conf;
+    include {{ nginx_include_dir }}/site.inc;
 }
 
 server {
 
-    listen 443 ssl http2 default_server;
+    listen 443 ssl default_server;
+    http2 on;
 
     server_name _;
     server_name_in_redirect off;
@@ -54,10 +55,10 @@ server {
 
     ### END PLEASE DONT DELETE OR EDIT THIS COMMENT MANAGED SSL CERTS. YOU CAN MAKE EDITS BETWEEN THESE COMMENTS ###
 
-    proxy_set_header    Host                $host:443;
+    proxy_set_header    Host                $http_host;
     proxy_set_header    HTTPS               YES;
     proxy_set_header    X-Real-IP           $remote_addr;
-    proxy_set_header    X-Forwarded-For     $proxy_add_x_forwarded_for;
+    proxy_set_header    X-Forwarded-For     $remote_addr;
     proxy_set_header    X-Forwarded-Host    $host;
     proxy_set_header    X-Forwarded-Scheme  $scheme;
     proxy_set_header    X-Forwarded-Proto   https;
@@ -72,8 +73,8 @@ server {
     root "{{ document_root }}";
 
     # site personal settings
-    include custom_conf.d/site_settings/default/*.conf;
+    include custom_conf.d/site_settings/{{ domain }}/*.conf;
 
     # Include parameters common to all websites
-    include conf.d/bitrix.conf;
+    include {{ nginx_include_dir }}/site.inc;
 }

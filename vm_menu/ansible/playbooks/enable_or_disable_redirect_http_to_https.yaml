@@ -1,9 +1,11 @@
 ---
-- name: Creating of redirection HTTP to HTTPS {{ action }} for the site {{ domain }}
+- name: Set the HTTP to HTTPS redirect for {{ domain }}
   hosts: localhost
   connection: local
   become: yes
   gather_facts: no
+  vars:
+    https_redirect_action: "{{ action | default('') }}"
   tasks:
     - include_tasks: "tasks/redirect_http_to_https.yaml"
 

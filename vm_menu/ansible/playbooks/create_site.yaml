@@ -3,8 +3,10 @@
   hosts: localhost
   connection: local
   become: yes
-  gather_facts: no
+  gather_facts: yes
+  gather_subset: [distribution]
   roles:
+    - role: site_php
     - role: create_site
     - role: get_lets_encrypt_certificate
       vars:

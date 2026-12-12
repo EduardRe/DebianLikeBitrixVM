@@ -3,40 +3,26 @@
 - name: Installing of Certbot
   apt:
     name: certbot
-    state: latest
+    state: present
 
 - name: Getting SSL certificate
-  shell: |
-        certbot certonly --webroot --webroot-path {{ path_site }} --non-interactive --agree-tos --expand --allow-subset-of-names --deploy-hook "systemctl restart nginx" --email {{ email }} -d {{ domain }} {% if is_www == 'Y' %}-d www.{{ domain }}{% endif %}
-  args:
-    creates: /etc/letsencrypt/live/{{ domain }}/fullchain.pem
-  ignore_errors: yes
+  ansible.builtin.command:
+    argv: >-
+      {{ ['certbot', 'certonly', '--webroot', '--webroot-path', path_site,
+          '--non-interactive', '--agree-tos', '--keep-until-expiring', '--expand',
+          '--allow-subset-of-names', '--cert-name', domain,
+          '--deploy-hook', 'systemctl restart ' ~ (service_nginx_name | quote),
+          '--email', email, '-d', domain] + (['-d', 'www.' ~ domain] if is_www == 'Y' else []) }}
+    expand_argument_vars: false
 
 # Certbot automatic aded task to renew certificate
 #- name: Creating cron task Certbot Renewal SSL Certificate
 #  cron:
 #    name: "Certbot Renewal"
-#    job: "certbot renew --non-interactive --post-hook 'systemctl reload nginx'"
+#    job: "certbot renew --non-interactive --post-hook 'systemctl reload {{ service_nginx_name }}'"
 #    special_time: "weekly"
 #    user: "root"
 #  ignore_errors: yes
-
-- name: Searching domain directory
-  find:
-    paths: "{{ letsencrypt_live_dir }}"
-    file_type: directory
-    patterns: "{{ domain }}*"
-  register: found_directory_domain
-
-- name: Saving founded directory in variable
-  set_fact:
-    cert_full_domain_directory: "{{ found_directory_domain.files | map(attribute='path') | list | first }}"
-  ignore_errors: yes
-
-- name: Checking is default site
-  set_fact:
-    nginx_config: "{{ domain }}.conf"
-  when: default_full_path_site != path_site
 
 - name: Checking Nginx configuration file
   stat:
@@ -47,8 +33,8 @@
   block:
     - name: Setting variables
       set_fact:
-        ssl_cert_full_path: "{{ cert_full_domain_directory }}/{{ file_fullchain }}"
-        ssl_cert_key_full_path: "{{ cert_full_domain_directory }}/{{ file_privkey }}"
+        ssl_cert_full_path: "{{ letsencrypt_live_dir }}/{{ domain }}/{{ file_fullchain }}"
+        ssl_cert_key_full_path: "{{ letsencrypt_live_dir }}/{{ domain }}/{{ file_privkey }}"
 
     - name: loading Nginx configuration
       slurp:
@@ -92,8 +78,10 @@
         name: "{{ service_nginx_name }}"
         state: restarted
 
-  when: cert_full_domain_directory != "" and real_nginx_config_file.stat.exists
+  when: real_nginx_config_file.stat.exists
 
 - name: Creating of redirection HTTP to HTTPS enabled for the site {{ domain }}
   include_tasks: "tasks/redirect_http_to_https.yaml"
+  vars:
+    https_redirect_action: enable
   when: redirect_to_https == "Y"
